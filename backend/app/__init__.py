@@ -1,0 +1,1 @@
+"""ProjectSynapse backend application package."""

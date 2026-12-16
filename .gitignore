@@ -1,0 +1,100 @@
+# Agent / Local Session Artifacts
+.agents/skills/gravitas/SESSION_FAILURES.md
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+*.keystore
+secrets/
+
+# Python / Backend
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.egg-info/
+.eggs/
+dist/
+build/
+*.whl
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+
+# Node / Web (React + Vite + TypeScript)
+node_modules/
+dist-ssr/
+.vite/
+coverage/
+*.tsbuildinfo
+.eslintcache
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Mobile (React Native / Expo)
+.expo/
+.expo-shared/
+web-build/
+*.orig.*
+*.p8
+*.mobileprovision
+ios/Pods/
+android/.gradle/
+android/app/build/
+
+# Docker & Local Data / Storage
+docker-compose.override.yml
+pgdata/
+miniodata/
+neo4j/data/
+neo4j/logs/
+*.dump
+*.sql.gz
+
+# Logs & Temporary Files
+logs/
+*.log
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# IDE & Editors
+.vscode/
+.idea/
+*.iml
+*.sublime-workspace
+*.sublime-project
+
+# OS Generated Files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/

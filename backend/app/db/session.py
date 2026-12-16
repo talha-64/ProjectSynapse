@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import get_settings
+
+_settings = get_settings()
+
+engine = create_engine(
+    _settings.DATABASE_URL,
+    echo=_settings.DB_ECHO,
+    pool_pre_ping=True,
+)
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autocommit=False,
+    autoflush=False,
+    expire_on_commit=False,
+    class_=Session,
+)
+
+
+def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency yielding a scoped SQLAlchemy Session."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
