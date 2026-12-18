@@ -11,36 +11,35 @@ import navProposalsIcon from "../assets/figma/nav-proposals.svg";
 import navReviewIcon from "../assets/figma/nav-review.svg";
 import navSettingsIcon from "../assets/figma/nav-settings.svg";
 import userIcon from "../assets/figma/user.svg";
+import { WORKSPACE_ROUTES, type WorkspaceRouteId } from "../types/navigation";
 
 export interface WorkspaceSidebarProps {
   tenantId: string;
   onTenantChange: (tenantId: string) => void;
   activeUserLabel?: string;
+  activeRoute?: WorkspaceRouteId;
+  onSelectRoute?: (route: WorkspaceRouteId) => void;
   isOpen: boolean;
   onClose: () => void;
   onRestoreFocus?: () => void;
 }
 
-interface NavItem {
-  label: string;
-  icon: string;
-  active?: boolean;
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { label: "Proposals", icon: navProposalsIcon, active: true },
-  { label: "Novelty & Similarity", icon: navNoveltyIcon },
-  { label: "Knowledge Graph & Idea Space", icon: navGraphIcon },
-  { label: "Pitch & IP Clearance", icon: navClearanceIcon },
-  { label: "Live Review & Calibration", icon: navReviewIcon },
-  { label: "Audit & Benchmarks", icon: navAuditIcon },
-  { label: "Settings", icon: navSettingsIcon },
-];
+const ROUTE_ICONS: Record<WorkspaceRouteId, string> = {
+  proposals: navProposalsIcon,
+  novelty: navNoveltyIcon,
+  "knowledge-graph": navGraphIcon,
+  clearance: navClearanceIcon,
+  "live-review": navReviewIcon,
+  audit: navAuditIcon,
+  settings: navSettingsIcon,
+};
 
 export function WorkspaceSidebar({
   tenantId,
   onTenantChange,
   activeUserLabel = "Workspace Submitter",
+  activeRoute = "proposals",
+  onSelectRoute,
   isOpen,
   onClose,
   onRestoreFocus,
@@ -76,6 +75,11 @@ export function WorkspaceSidebar({
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose, onRestoreFocus]);
+
+  const handleNavClick = (routeId: WorkspaceRouteId) => {
+    onSelectRoute?.(routeId);
+    onClose();
+  };
 
   return (
     <>
@@ -163,40 +167,31 @@ export function WorkspaceSidebar({
               </span>
             </div>
             <ul className="flex flex-col gap-[4px]">
-              {NAV_ITEMS.map((item) => (
-                <li key={item.label}>
-                  {item.active ? (
+              {WORKSPACE_ROUTES.map((item) => {
+                const isActive = item.id === activeRoute;
+                return (
+                  <li key={item.id}>
                     <button
                       type="button"
-                      aria-current="page"
-                      onClick={onClose}
-                      className="flex min-h-[40px] w-full items-center gap-[10px] rounded-[6px] bg-[#f3f4f6] px-[12px] py-[8px] text-left text-[13px] font-semibold leading-[16px] text-[#111827]"
+                      aria-current={isActive ? "page" : undefined}
+                      onClick={() => handleNavClick(item.id)}
+                      className={`flex min-h-[40px] w-full items-center gap-[10px] rounded-[6px] px-[12px] py-[8px] text-left text-[13px] leading-[16px] transition ${
+                        isActive
+                          ? "bg-[#f3f4f6] font-semibold text-[#111827]"
+                          : "font-medium text-[#4b5563] hover:bg-[#f3f4f6]/60 hover:text-[#111827]"
+                      }`}
                     >
                       <img
-                        src={item.icon}
+                        src={ROUTE_ICONS[item.id]}
                         alt=""
                         aria-hidden="true"
                         className="h-[17px] w-[17px] shrink-0"
                       />
                       <span className="min-w-0 flex-1">{item.label}</span>
                     </button>
-                  ) : (
-                    <span
-                      aria-disabled="true"
-                      title="Available in upcoming feature slices"
-                      className="flex min-h-[40px] w-full cursor-default items-center gap-[10px] rounded-[6px] px-[12px] py-[8px] text-[13px] font-medium leading-[16px] text-[#4b5563]"
-                    >
-                      <img
-                        src={item.icon}
-                        alt=""
-                        aria-hidden="true"
-                        className="h-[17px] w-[17px] shrink-0"
-                      />
-                      <span className="min-w-0 flex-1">{item.label}</span>
-                    </span>
-                  )}
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           </nav>
         </div>

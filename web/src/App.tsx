@@ -6,9 +6,25 @@ import { ProposalListSidebar } from "./components/ProposalListSidebar";
 import { ProposalUploadZone } from "./components/ProposalUploadZone";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { WorkspaceUtilityBar } from "./components/WorkspaceUtilityBar";
+import { AuditBenchmarksView } from "./components/views/AuditBenchmarksView";
+import { KnowledgeGraphView } from "./components/views/KnowledgeGraphView";
+import { LiveReviewView } from "./components/views/LiveReviewView";
+import { NoveltySimilarityView } from "./components/views/NoveltySimilarityView";
+import { PitchClearanceView } from "./components/views/PitchClearanceView";
+import { SettingsView } from "./components/views/SettingsView";
+import {
+  parseHashRoute,
+  routeToHash,
+  type WorkspaceRouteId,
+} from "./types/navigation";
 import type { ProposalDetail, ProposalSummary } from "./types/proposal";
 
 export function App() {
+  const [activeRoute, setActiveRoute] = useState<WorkspaceRouteId>(() =>
+    typeof window !== "undefined"
+      ? parseHashRoute(window.location.hash)
+      : "proposals"
+  );
   const [tenantId, setTenantId] = useState("default-university");
   const [proposals, setProposals] = useState<ProposalSummary[]>([]);
   const [selectedProposal, setSelectedProposal] =
@@ -21,6 +37,22 @@ export function App() {
 
   const uploadTriggerRef = useRef<(() => void) | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setActiveRoute(parseHashRoute(window.location.hash));
+    };
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
+
+  const handleSelectRoute = useCallback((route: WorkspaceRouteId) => {
+    setActiveRoute(route);
+    const targetHash = routeToHash(route);
+    if (typeof window !== "undefined" && window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  }, []);
 
   const registerUploadTrigger = useCallback((trigger: () => void) => {
     uploadTriggerRef.current = trigger;
@@ -124,6 +156,8 @@ export function App() {
         tenantId={tenantId}
         onTenantChange={setTenantId}
         activeUserLabel={activeUserLabel}
+        activeRoute={activeRoute}
+        onSelectRoute={handleSelectRoute}
         isOpen={isDrawerOpen}
         onClose={handleCloseDrawer}
         onRestoreFocus={handleRestoreMenuFocus}
@@ -131,49 +165,53 @@ export function App() {
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
         <WorkspaceUtilityBar
+          activeRoute={activeRoute}
           activeProposalLabel={activeProposalLabel}
           canExportDna={Boolean(selectedProposal?.dna)}
           isUploading={isUploading}
           onExportDna={handleExportDna}
           onTriggerUpload={() => uploadTriggerRef.current?.()}
+          onReturnToProposals={() => handleSelectRoute("proposals")}
           isDrawerOpen={isDrawerOpen}
           onOpenDrawer={() => setIsDrawerOpen(true)}
           menuButtonRef={menuButtonRef}
         />
 
-        {/* Mobile Pane Switcher (< lg) */}
-        <div
-          role="tablist"
-          aria-label="Workspace views"
-          className="grid shrink-0 grid-cols-2 border-b border-[#e5e7eb] bg-[#fafafa] p-[6px] lg:hidden"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileView === "list"}
-            onClick={() => setMobileView("list")}
-            className={`rounded-[6px] px-[12px] py-[6px] text-[12px] font-semibold transition ${
-              mobileView === "list"
-                ? "bg-white text-[#111827] shadow-sm"
-                : "text-[#4b5563] hover:text-[#111827]"
-            }`}
+        {/* Mobile Pane Switcher (< lg) — Proposals route only */}
+        {activeRoute === "proposals" && (
+          <div
+            role="tablist"
+            aria-label="Workspace views"
+            className="grid shrink-0 grid-cols-2 border-b border-[#e5e7eb] bg-[#fafafa] p-[6px] lg:hidden"
           >
-            Submissions ({proposals.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileView === "inspector"}
-            onClick={() => setMobileView("inspector")}
-            className={`rounded-[6px] px-[12px] py-[6px] text-[12px] font-semibold transition ${
-              mobileView === "inspector"
-                ? "bg-white text-[#111827] shadow-sm"
-                : "text-[#4b5563] hover:text-[#111827]"
-            }`}
-          >
-            DNA Inspector
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileView === "list"}
+              onClick={() => setMobileView("list")}
+              className={`rounded-[6px] px-[12px] py-[6px] text-[12px] font-semibold transition ${
+                mobileView === "list"
+                  ? "bg-white text-[#111827] shadow-sm"
+                  : "text-[#4b5563] hover:text-[#111827]"
+              }`}
+            >
+              Submissions ({proposals.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileView === "inspector"}
+              onClick={() => setMobileView("inspector")}
+              className={`rounded-[6px] px-[12px] py-[6px] text-[12px] font-semibold transition ${
+                mobileView === "inspector"
+                  ? "bg-white text-[#111827] shadow-sm"
+                  : "text-[#4b5563] hover:text-[#111827]"
+              }`}
+            >
+              DNA Inspector
+            </button>
+          </div>
+        )}
 
         {errorMessage && (
           <div className="shrink-0 border-b border-[#fecaca] bg-[#fef2f2] px-[20px] py-[10px] lg:px-[24px]">
@@ -191,41 +229,71 @@ export function App() {
         )}
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-          {/* Left Ingestion & Independently Scrollable Submissions Pane */}
-          <div
-            className={`${
-              mobileView === "list" ? "flex" : "hidden lg:flex"
-            } min-h-0 w-full flex-1 flex-col gap-[20px] overflow-hidden bg-white px-[20px] pb-[16px] pt-[20px] lg:w-[408px] lg:flex-none lg:shrink-0 lg:border-r lg:border-[#e5e7eb] lg:px-[24px] lg:pt-[24px]`}
-          >
-            <div className="shrink-0">
-              <ProposalUploadZone
-                isUploading={isUploading}
-                onUpload={handleUpload}
-                latestFile={latestFile}
-                registerTrigger={registerUploadTrigger}
-              />
-            </div>
+          {activeRoute === "proposals" && (
+            <>
+              {/* Left Ingestion & Independently Scrollable Submissions Pane */}
+              <div
+                className={`${
+                  mobileView === "list" ? "flex" : "hidden lg:flex"
+                } min-h-0 w-full flex-1 flex-col gap-[20px] overflow-hidden bg-white px-[20px] pb-[16px] pt-[20px] lg:w-[408px] lg:flex-none lg:shrink-0 lg:border-r lg:border-[#e5e7eb] lg:px-[24px] lg:pt-[24px]`}
+              >
+                <div className="shrink-0">
+                  <ProposalUploadZone
+                    isUploading={isUploading}
+                    onUpload={handleUpload}
+                    latestFile={latestFile}
+                    registerTrigger={registerUploadTrigger}
+                  />
+                </div>
 
-            <ProposalListSidebar
-              proposals={proposals}
-              selectedId={selectedProposal?.id ?? null}
-              isLoading={isLoadingList}
-              onSelect={handleSelect}
-            />
-          </div>
+                <ProposalListSidebar
+                  proposals={proposals}
+                  selectedId={selectedProposal?.id ?? null}
+                  isLoading={isLoadingList}
+                  onSelect={handleSelect}
+                />
+              </div>
 
-          {/* Right Independently Scrollable Proposal DNA Inspector Pane */}
-          <div
-            className={`${
-              mobileView === "inspector" ? "flex" : "hidden lg:flex"
-            } min-h-0 min-w-0 flex-1 flex-col bg-white lg:overflow-hidden`}
-          >
-            <ProposalDNAViewer
-              proposal={selectedProposal}
-              onExportDna={handleExportDna}
-              onBackToList={() => setMobileView("list")}
+              {/* Right Independently Scrollable Proposal DNA Inspector Pane */}
+              <div
+                className={`${
+                  mobileView === "inspector" ? "flex" : "hidden lg:flex"
+                } min-h-0 min-w-0 flex-1 flex-col bg-white lg:overflow-hidden`}
+              >
+                <ProposalDNAViewer
+                  proposal={selectedProposal}
+                  onExportDna={handleExportDna}
+                  onBackToList={() => setMobileView("list")}
+                />
+              </div>
+            </>
+          )}
+
+          {activeRoute === "novelty" && (
+            <NoveltySimilarityView selectedProposal={selectedProposal} />
+          )}
+
+          {activeRoute === "knowledge-graph" && <KnowledgeGraphView />}
+
+          {activeRoute === "clearance" && (
+            <PitchClearanceView selectedProposal={selectedProposal} />
+          )}
+
+          {activeRoute === "live-review" && (
+            <LiveReviewView selectedProposal={selectedProposal} />
+          )}
+
+          {activeRoute === "audit" && (
+            <AuditBenchmarksView tenantId={tenantId} proposals={proposals} />
+          )}
+
+          {activeRoute === "settings" && (
+            <SettingsView
+              tenantId={tenantId}
+              onTenantChange={setTenantId}
+              selectedProposal={selectedProposal}
             />
-          </div>
+          )}
         </main>
       </div>
     </div>
