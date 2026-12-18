@@ -70,4 +70,38 @@ describe("ProposalDNAViewer", () => {
       screen.getByText("Duplicate content hash detected within tenant.")
     ).toBeInTheDocument();
   });
+
+  it("renders failure alert when proposal status is FAILED", () => {
+    render(
+      <ProposalDNAViewer
+        proposal={{
+          ...sampleProposal,
+          status: "FAILED",
+          dna: null,
+          error_message: "Corrupted PDF stream.",
+        }}
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Ingestion Failed");
+    expect(alert).toHaveTextContent("Corrupted PDF stream.");
+  });
+
+  it("renders status badge cleanly when proposal is still PARSING without DNA", () => {
+    render(
+      <ProposalDNAViewer
+        proposal={{
+          ...sampleProposal,
+          status: "PARSING",
+          dna: null,
+        }}
+      />
+    );
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "fyp_proposal.pdf" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Parsing")).toBeInTheDocument();
+  });
 });

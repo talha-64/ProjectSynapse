@@ -34,4 +34,24 @@ describe("ProposalUploadZone", () => {
       expect(onUpload).toHaveBeenCalledWith(pdfFile);
     });
   });
+
+  it("renders uploading progress state and latest file SHA-256 verification strip", () => {
+    const onUpload = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ProposalUploadZone
+        isUploading={true}
+        onUpload={onUpload}
+        latestFile={{
+          filename: "FYP-2026-014.pdf",
+          sha256Hash: "b".repeat(64),
+        }}
+      />
+    );
+
+    expect(
+      screen.getByText("Parsing & Extracting Proposal DNA...")
+    ).toBeInTheDocument();
+    expect(screen.getByText("FYP-2026-014.pdf")).toBeInTheDocument();
+    expect(screen.getByText("SHA-256 verified")).toBeInTheDocument();
+  });
 });

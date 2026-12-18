@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Building2, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle } from "lucide-react";
 import { getProposal, ingestProposal, listProposals } from "./api/proposals";
 import { ProposalDNAViewer } from "./components/ProposalDNAViewer";
 import { ProposalListSidebar } from "./components/ProposalListSidebar";
 import { ProposalUploadZone } from "./components/ProposalUploadZone";
+import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
+import { WorkspaceUtilityBar } from "./components/WorkspaceUtilityBar";
 import type { ProposalDetail, ProposalSummary } from "./types/proposal";
 
 export function App() {
@@ -14,6 +16,23 @@ export function App() {
   const [isLoadingList, setIsLoadingList] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<"list" | "inspector">("list");
+
+  const uploadTriggerRef = useRef<(() => void) | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  const registerUploadTrigger = useCallback((trigger: () => void) => {
+    uploadTriggerRef.current = trigger;
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setIsDrawerOpen(false);
+  }, []);
+
+  const handleRestoreMenuFocus = useCallback(() => {
+    menuButtonRef.current?.focus();
+  }, []);
 
   const refreshList = useCallback(async (activeTenant: string) => {
     setIsLoadingList(true);
@@ -37,6 +56,7 @@ export function App() {
 
   const handleSelect = async (proposalId: string) => {
     setErrorMessage(null);
+    setMobileView("inspector");
     try {
       const detail = await getProposal(proposalId, tenantId);
       setSelectedProposal(detail);
@@ -53,6 +73,7 @@ export function App() {
     try {
       const created = await ingestProposal(file, tenantId);
       setSelectedProposal(created);
+      setMobileView("inspector");
       await refreshList(tenantId);
     } catch (err) {
       setErrorMessage(
@@ -64,60 +85,127 @@ export function App() {
     }
   };
 
+  const handleExportDna = () => {
+    if (!selectedProposal?.dna) return;
+    const json = JSON.stringify(selectedProposal.dna, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const baseName = selectedProposal.original_filename.replace(/\.[^.]+$/, "");
+    link.href = url;
+    link.download = `${baseName}-dna.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const activeProposalLabel =
+    selectedProposal?.dna?.title ||
+    selectedProposal?.original_filename ||
+    "No proposal selected";
+
+  const latestSource = selectedProposal ?? proposals[0] ?? null;
+  const latestFile = latestSource
+    ? {
+        filename: latestSource.original_filename,
+        sha256Hash: latestSource.sha256_hash,
+      }
+    : null;
+
+  const activeUserLabel =
+    selectedProposal?.uploaded_by ||
+    proposals[0]?.uploaded_by ||
+    "Workspace Submitter";
+
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-bold text-slate-900">
-                ProjectSynapse
-              </h1>
-              <p className="text-xs text-slate-500">
-                Proposal Intelligence &amp; DNA Extraction Portal
-              </p>
-            </div>
-          </div>
+    <div className="flex h-screen h-[100dvh] w-full flex-col overflow-hidden bg-white text-[#111827] lg:flex-row">
+      <WorkspaceSidebar
+        tenantId={tenantId}
+        onTenantChange={setTenantId}
+        activeUserLabel={activeUserLabel}
+        isOpen={isDrawerOpen}
+        onClose={handleCloseDrawer}
+        onRestoreFocus={handleRestoreMenuFocus}
+      />
 
-          <div className="flex items-center gap-2">
-            <Building2 className="h-4 w-4 text-slate-400" />
-            <label
-              htmlFor="tenant-input"
-              className="text-xs font-medium text-slate-600"
-            >
-              Tenant Workspace:
-            </label>
-            <input
-              id="tenant-input"
-              type="text"
-              value={tenantId}
-              onChange={(e) => setTenantId(e.target.value)}
-              className="w-44 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-        </div>
-      </header>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
+        <WorkspaceUtilityBar
+          activeProposalLabel={activeProposalLabel}
+          canExportDna={Boolean(selectedProposal?.dna)}
+          isUploading={isUploading}
+          onExportDna={handleExportDna}
+          onTriggerUpload={() => uploadTriggerRef.current?.()}
+          isDrawerOpen={isDrawerOpen}
+          onOpenDrawer={() => setIsDrawerOpen(true)}
+          menuButtonRef={menuButtonRef}
+        />
 
-      <main className="mx-auto max-w-7xl px-6 py-6">
-        {errorMessage && (
-          <div
-            role="alert"
-            className="mb-5 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        {/* Mobile Pane Switcher (< lg) */}
+        <div
+          role="tablist"
+          aria-label="Workspace views"
+          className="grid shrink-0 grid-cols-2 border-b border-[#e5e7eb] bg-[#fafafa] p-[6px] lg:hidden"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileView === "list"}
+            onClick={() => setMobileView("list")}
+            className={`rounded-[6px] px-[12px] py-[6px] text-[12px] font-semibold transition ${
+              mobileView === "list"
+                ? "bg-white text-[#111827] shadow-sm"
+                : "text-[#4b5563] hover:text-[#111827]"
+            }`}
           >
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{errorMessage}</span>
+            Submissions ({proposals.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileView === "inspector"}
+            onClick={() => setMobileView("inspector")}
+            className={`rounded-[6px] px-[12px] py-[6px] text-[12px] font-semibold transition ${
+              mobileView === "inspector"
+                ? "bg-white text-[#111827] shadow-sm"
+                : "text-[#4b5563] hover:text-[#111827]"
+            }`}
+          >
+            DNA Inspector
+          </button>
+        </div>
+
+        {errorMessage && (
+          <div className="shrink-0 border-b border-[#fecaca] bg-[#fef2f2] px-[20px] py-[10px] lg:px-[24px]">
+            <div
+              role="alert"
+              className="flex items-center gap-[8px] text-[13px] text-[#991b1b]"
+            >
+              <AlertCircle
+                aria-hidden="true"
+                className="h-[15px] w-[15px] shrink-0"
+              />
+              <span>{errorMessage}</span>
+            </div>
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="space-y-6 lg:col-span-4">
-            <ProposalUploadZone
-              isUploading={isUploading}
-              onUpload={handleUpload}
-            />
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+          {/* Left Ingestion & Independently Scrollable Submissions Pane */}
+          <div
+            className={`${
+              mobileView === "list" ? "flex" : "hidden lg:flex"
+            } min-h-0 w-full flex-1 flex-col gap-[20px] overflow-hidden bg-white px-[20px] pb-[16px] pt-[20px] lg:w-[408px] lg:flex-none lg:shrink-0 lg:border-r lg:border-[#e5e7eb] lg:px-[24px] lg:pt-[24px]`}
+          >
+            <div className="shrink-0">
+              <ProposalUploadZone
+                isUploading={isUploading}
+                onUpload={handleUpload}
+                latestFile={latestFile}
+                registerTrigger={registerUploadTrigger}
+              />
+            </div>
+
             <ProposalListSidebar
               proposals={proposals}
               selectedId={selectedProposal?.id ?? null}
@@ -126,11 +214,20 @@ export function App() {
             />
           </div>
 
-          <div className="lg:col-span-8">
-            <ProposalDNAViewer proposal={selectedProposal} />
+          {/* Right Independently Scrollable Proposal DNA Inspector Pane */}
+          <div
+            className={`${
+              mobileView === "inspector" ? "flex" : "hidden lg:flex"
+            } min-h-0 min-w-0 flex-1 flex-col bg-white lg:overflow-hidden`}
+          >
+            <ProposalDNAViewer
+              proposal={selectedProposal}
+              onExportDna={handleExportDna}
+              onBackToList={() => setMobileView("list")}
+            />
           </div>
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

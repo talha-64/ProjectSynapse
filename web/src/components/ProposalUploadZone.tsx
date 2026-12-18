@@ -1,10 +1,20 @@
-import React, { useRef, useState } from "react";
-import { AlertCircle, FileUp, Loader2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { AlertCircle, Loader2 } from "lucide-react";
+import fileIcon from "../assets/figma/file.svg";
+import shieldVerifiedIcon from "../assets/figma/shield-verified.svg";
+import uploadIcon from "../assets/figma/upload.svg";
+
+interface LatestUploadedFile {
+  filename: string;
+  sha256Hash: string;
+}
 
 interface ProposalUploadZoneProps {
   isUploading: boolean;
   onUpload: (file: File) => Promise<void>;
   maxSizeMb?: number;
+  latestFile?: LatestUploadedFile | null;
+  registerTrigger?: (trigger: () => void) => void;
 }
 
 const ALLOWED_EXTENSIONS = [".pdf", ".docx"];
@@ -13,10 +23,21 @@ export function ProposalUploadZone({
   isUploading,
   onUpload,
   maxSizeMb = 20,
+  latestFile = null,
+  registerTrigger,
 }: ProposalUploadZoneProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!registerTrigger) return;
+    registerTrigger(() => {
+      if (!isUploading) {
+        fileInputRef.current?.click();
+      }
+    });
+  }, [registerTrigger, isUploading]);
 
   const validateAndSubmit = async (file: File | undefined) => {
     setValidationError(null);
@@ -60,78 +81,133 @@ export function ProposalUploadZone({
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">
-          Ingest Proposal
+    <section aria-label="Proposal ingestion" className="flex w-full flex-col gap-[16px]">
+      <div className="flex flex-col gap-[4px]">
+        <h2 className="text-[21px] font-semibold leading-[28px] tracking-[-0.02em] text-[#111827]">
+          Proposal ingestion
         </h2>
-        <span className="text-xs text-slate-500">PDF or DOCX · Max {maxSizeMb} MB</span>
+        <p className="text-[13px] font-normal leading-[20px] text-[#4b5563]">
+          Upload FYP proposals and track DNA extraction.
+        </p>
       </div>
 
-      <div
-        role="button"
-        tabIndex={0}
-        aria-label="Upload proposal file"
-        onClick={() => !isUploading && fileInputRef.current?.click()}
-        onKeyDown={(e) => {
-          if ((e.key === "Enter" || e.key === " ") && !isUploading) {
-            fileInputRef.current?.click();
-          }
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (!isUploading) setIsDragging(true);
-        }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={handleDrop}
-        className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-8 text-center transition ${
-          isDragging
-            ? "border-indigo-500 bg-indigo-50/70"
-            : "border-slate-300 bg-slate-50/60 hover:border-indigo-400 hover:bg-indigo-50/30"
-        } ${isUploading ? "pointer-events-none opacity-70" : ""}`}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.docx"
-          onChange={handleFileChange}
-          data-testid="proposal-file-input"
-          className="hidden"
-        />
+      <div className="flex w-full flex-col gap-[8px]">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="Upload proposal file"
+          aria-busy={isUploading}
+          onClick={() => !isUploading && fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if ((e.key === "Enter" || e.key === " ") && !isUploading) {
+              if (e.key === " ") {
+                e.preventDefault();
+              }
+              fileInputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isUploading) setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`flex w-full cursor-pointer flex-col items-center gap-[8px] rounded-[8px] border border-dashed px-[12px] py-[16px] text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb] focus-visible:ring-offset-1 ${
+            isDragging
+              ? "border-[#0f766e] bg-[#f0fdfa]"
+              : "border-[#c7cdd6] bg-white hover:border-[#0f766e] hover:bg-[#fafafa]"
+          } ${isUploading ? "pointer-events-none opacity-70" : ""}`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx"
+            onChange={handleFileChange}
+            data-testid="proposal-file-input"
+            className="hidden"
+          />
 
-        {isUploading ? (
-          <>
-            <Loader2 className="mb-2 h-8 w-8 animate-spin text-indigo-600" />
-            <p className="text-sm font-medium text-slate-800">
-              Parsing &amp; Extracting Proposal DNA...
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Uploading to tenant storage and analyzing document structure
-            </p>
-          </>
-        ) : (
-          <>
-            <FileUp className="mb-2 h-8 w-8 text-indigo-600" />
-            <p className="text-sm font-medium text-slate-800">
-              Drag &amp; drop a proposal here, or{" "}
-              <span className="text-indigo-600 underline">browse</span>
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Supports multi-section FYP &amp; academic project proposals (.pdf, .docx)
-            </p>
-          </>
+          {isUploading ? (
+            <>
+              <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[8px] bg-[#f3f4f6]">
+                <Loader2
+                  aria-hidden="true"
+                  className="h-[18px] w-[18px] animate-spin text-[#0f766e]"
+                />
+              </div>
+              <div className="flex flex-col items-center gap-[2px]">
+                <p className="text-[13px] font-semibold leading-[20px] text-[#111827]">
+                  Parsing &amp; Extracting Proposal DNA...
+                </p>
+                <p className="text-[12px] font-medium leading-[16px] text-[#4b5563]">
+                  Uploading to tenant storage and analyzing document structure
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[8px] bg-[#f3f4f6]">
+                <img
+                  src={uploadIcon}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-[18px] w-[18px] shrink-0"
+                />
+              </div>
+              <div className="flex flex-col items-center gap-[2px] text-[#111827]">
+                <p className="text-[13px] font-semibold leading-[20px]">
+                  Drop PDF or DOCX proposal · Max {maxSizeMb}MB
+                </p>
+                <p className="text-[12px] font-medium leading-[16px]">
+                  or browse files
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+
+        {latestFile && (
+          <div className="flex w-full items-center gap-[8px] rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] py-[8px]">
+            <img
+              src={fileIcon}
+              alt=""
+              aria-hidden="true"
+              className="h-[15px] w-[15px] shrink-0"
+            />
+            <span
+              title={latestFile.filename}
+              className="min-w-0 flex-1 truncate text-[12px] font-medium leading-[16px] text-[#111827]"
+            >
+              {latestFile.filename}
+            </span>
+            <span
+              title={`SHA-256: ${latestFile.sha256Hash}`}
+              className="inline-flex shrink-0 items-center gap-[4px] whitespace-nowrap rounded-[4px] bg-[#ecfdf5] px-[6px] py-[2px] text-[11px] font-medium leading-[16px] text-[#065f46]"
+            >
+              <img
+                src={shieldVerifiedIcon}
+                alt=""
+                aria-hidden="true"
+                className="h-[13px] w-[13px] shrink-0"
+              />
+              <span>SHA-256 verified</span>
+            </span>
+          </div>
+        )}
+
+        {validationError && (
+          <div
+            role="alert"
+            className="flex items-start gap-[8px] rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-[10px] py-[8px] text-[12px] leading-[16px] text-[#991b1b]"
+          >
+            <AlertCircle
+              aria-hidden="true"
+              className="mt-0.5 h-[14px] w-[14px] shrink-0"
+            />
+            <span>{validationError}</span>
+          </div>
         )}
       </div>
-
-      {validationError && (
-        <div
-          role="alert"
-          className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{validationError}</span>
-        </div>
-      )}
-    </div>
+    </section>
   );
 }
