@@ -13,9 +13,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings, get_settings
 from app.core.deps import get_dna_extractor, get_storage_service
+from app.core.rate_limit import auth_rate_limiter
+from app.core.security import create_access_token, hash_password
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
+from app.models.auth import User, Workspace, WorkspaceMembership, WorkspaceRole
 from app.services.dna_extractor import MockDNAExtractor
 from app.services.storage import InMemoryStorageService
 
@@ -242,21 +245,90 @@ def memory_storage() -> InMemoryStorageService:
     return InMemoryStorageService(bucket="test-synapse-proposals")
 
 
+TEST_SETTINGS = Settings(
+    _env_file=None,
+    APP_ENV="test",
+    DNA_EXTRACTOR_PROVIDER="mock",
+    ALLOW_DEV_HEADER_AUTH=False,
+)
+
+
 @pytest.fixture()
 def client(
     db_session: Session, memory_storage: InMemoryStorageService
 ) -> Generator[TestClient, None, None]:
+    auth_rate_limiter.reset()
     app = create_app()
 
     def _override_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_db
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, DNA_EXTRACTOR_PROVIDER="mock"
-    )
+    app.dependency_overrides[get_settings] = lambda: TEST_SETTINGS
     app.dependency_overrides[get_storage_service] = lambda: memory_storage
     app.dependency_overrides[get_dna_extractor] = lambda: MockDNAExtractor()
 
     with TestClient(app) as test_client:
         yield test_client
+
+
+def create_authenticated_headers(
+    db: Session,
+    *,
+    email: str,
+    full_name: str,
+    workspace_slug: str,
+    role: WorkspaceRole = WorkspaceRole.STUDENT_SUBMITTER,
+    max_upload_size_mb: int = 50,
+) -> tuple[dict[str, str], User, Workspace]:
+    """Seed a User + Workspace + WorkspaceMembership and return Bearer auth headers."""
+    workspace = db.query(Workspace).filter(Workspace.slug == workspace_slug).first()
+    if workspace is None:
+        workspace = Workspace(
+            slug=workspace_slug,
+            name=f"{workspace_slug} Workspace",
+            description="Test tenant workspace",
+            max_upload_size_mb=max_upload_size_mb,
+            min_similarity_score_pct=15,
+        )
+        db.add(workspace)
+        db.flush()
+
+    user = db.query(User).filter(User.email == email).first()
+    if user is None:
+        user = User(
+            email=email,
+            full_name=full_name,
+            password_hash=hash_password("test-strong-passphrase-2026"),
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+
+    existing_membership = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.user_id == user.id,
+            WorkspaceMembership.workspace_id == workspace.id,
+        )
+        .first()
+    )
+    if existing_membership is None:
+        db.add(
+            WorkspaceMembership(
+                user_id=user.id,
+                workspace_id=workspace.id,
+                role=role,
+            )
+        )
+    db.commit()
+
+    token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        workspace_id=workspace.id,
+        workspace_slug=workspace.slug,
+        role=role,
+        settings=TEST_SETTINGS,
+    )
+    return {"Authorization": f"Bearer {token}"}, user, workspace

@@ -1,31 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Loader2, Lock } from "lucide-react";
 import { getProposal, ingestProposal, listProposals } from "./api/proposals";
 import { ProposalDNAViewer } from "./components/ProposalDNAViewer";
 import { ProposalListSidebar } from "./components/ProposalListSidebar";
 import { ProposalUploadZone } from "./components/ProposalUploadZone";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { WorkspaceUtilityBar } from "./components/WorkspaceUtilityBar";
+import { ResetPasswordView } from "./components/auth/ResetPasswordView";
+import { SignInView } from "./components/auth/SignInView";
+import { SignUpView } from "./components/auth/SignUpView";
+import { WorkspaceSelectorView } from "./components/auth/WorkspaceSelectorView";
 import { AuditBenchmarksView } from "./components/views/AuditBenchmarksView";
 import { KnowledgeGraphView } from "./components/views/KnowledgeGraphView";
 import { LiveReviewView } from "./components/views/LiveReviewView";
 import { NoveltySimilarityView } from "./components/views/NoveltySimilarityView";
 import { PitchClearanceView } from "./components/views/PitchClearanceView";
 import { SettingsView } from "./components/views/SettingsView";
+import { useAuth } from "./context/AuthContext";
+import { canSubmitProposals, formatRoleLabel } from "./types/auth";
 import {
+  isAuthRoute,
   parseHashRoute,
   routeToHash,
+  type AppRouteId,
   type WorkspaceRouteId,
 } from "./types/navigation";
 import type { ProposalDetail, ProposalSummary } from "./types/proposal";
 
 export function App() {
-  const [activeRoute, setActiveRoute] = useState<WorkspaceRouteId>(() =>
+  const {
+    user,
+    activeWorkspace,
+    activeRole,
+    isAuthenticated,
+    isBootstrapping,
+    logout,
+    updateActiveWorkspaceSettings,
+  } = useAuth();
+
+  const [parsedRoute, setParsedRoute] = useState(() =>
     typeof window !== "undefined"
       ? parseHashRoute(window.location.hash)
-      : "proposals"
+      : { route: "proposals" as AppRouteId, query: new URLSearchParams() }
   );
-  const [tenantId, setTenantId] = useState("default-university");
   const [proposals, setProposals] = useState<ProposalSummary[]>([]);
   const [selectedProposal, setSelectedProposal] =
     useState<ProposalDetail | null>(null);
@@ -38,21 +55,31 @@ export function App() {
   const uploadTriggerRef = useRef<(() => void) | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
+  const navigateHash = useCallback((targetHash: string) => {
+    setParsedRoute(parseHashRoute(targetHash));
+    if (typeof window !== "undefined" && window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  }, []);
+
   useEffect(() => {
     const handleHashChange = () => {
-      setActiveRoute(parseHashRoute(window.location.hash));
+      setParsedRoute(parseHashRoute(window.location.hash));
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
   }, []);
 
-  const handleSelectRoute = useCallback((route: WorkspaceRouteId) => {
-    setActiveRoute(route);
-    const targetHash = routeToHash(route);
-    if (typeof window !== "undefined" && window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
-    }
-  }, []);
+  const handleSelectRoute = useCallback(
+    (route: WorkspaceRouteId) => {
+      if (!activeWorkspace) {
+        navigateHash("#/workspaces");
+        return;
+      }
+      navigateHash(routeToHash(route));
+    },
+    [activeWorkspace, navigateHash]
+  );
 
   const registerUploadTrigger = useCallback((trigger: () => void) => {
     uploadTriggerRef.current = trigger;
@@ -66,11 +93,12 @@ export function App() {
     menuButtonRef.current?.focus();
   }, []);
 
-  const refreshList = useCallback(async (activeTenant: string) => {
+  const refreshList = useCallback(async () => {
+    if (!isAuthenticated || !activeWorkspace) return;
     setIsLoadingList(true);
     setErrorMessage(null);
     try {
-      const response = await listProposals(activeTenant);
+      const response = await listProposals();
       setProposals(response.items);
     } catch (err) {
       setErrorMessage(
@@ -79,18 +107,23 @@ export function App() {
     } finally {
       setIsLoadingList(false);
     }
-  }, []);
+  }, [isAuthenticated, activeWorkspace]);
 
   useEffect(() => {
+    if (!isAuthenticated || !activeWorkspace) {
+      setProposals([]);
+      setSelectedProposal(null);
+      return;
+    }
     setSelectedProposal(null);
-    void refreshList(tenantId);
-  }, [tenantId, refreshList]);
+    void refreshList();
+  }, [isAuthenticated, activeWorkspace?.id, refreshList]);
 
   const handleSelect = async (proposalId: string) => {
     setErrorMessage(null);
     setMobileView("inspector");
     try {
-      const detail = await getProposal(proposalId, tenantId);
+      const detail = await getProposal(proposalId);
       setSelectedProposal(detail);
     } catch (err) {
       setErrorMessage(
@@ -103,15 +136,15 @@ export function App() {
     setIsUploading(true);
     setErrorMessage(null);
     try {
-      const created = await ingestProposal(file, tenantId);
+      const created = await ingestProposal(file);
       setSelectedProposal(created);
       setMobileView("inspector");
-      await refreshList(tenantId);
+      await refreshList();
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Proposal ingestion failed."
       );
-      await refreshList(tenantId);
+      await refreshList();
     } finally {
       setIsUploading(false);
     }
@@ -132,6 +165,47 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleSignOut = async () => {
+    await logout();
+    navigateHash("#/sign-in");
+  };
+
+  if (isBootstrapping) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-[#fafafa] text-[#4b5563]">
+        <div className="flex items-center gap-[8px] text-[13px]">
+          <Loader2 strokeWidth={1.5} className="h-[16px] w-[16px] animate-spin" />
+          <span>Restoring session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated routes
+  if (!isAuthenticated) {
+    if (parsedRoute.route === "sign-up") {
+      return <SignUpView onNavigate={navigateHash} />;
+    }
+    if (parsedRoute.route === "reset-password") {
+      return (
+        <ResetPasswordView
+          resetToken={parsedRoute.query.get("token")}
+          onNavigate={navigateHash}
+        />
+      );
+    }
+    return <SignInView onNavigate={navigateHash} />;
+  }
+
+  // Authenticated users visiting public auth routes redirect into workspace
+  const effectiveRoute: AppRouteId = isAuthRoute(parsedRoute.route)
+    ? activeWorkspace
+      ? "proposals"
+      : "workspaces"
+    : !activeWorkspace
+      ? "workspaces"
+      : parsedRoute.route;
+
   const activeProposalLabel =
     selectedProposal?.dna?.title ||
     selectedProposal?.original_filename ||
@@ -145,18 +219,20 @@ export function App() {
       }
     : null;
 
-  const activeUserLabel =
-    selectedProposal?.uploaded_by ||
-    proposals[0]?.uploaded_by ||
-    "Workspace Submitter";
+  const activeUserLabel = user?.full_name ?? "Workspace Member";
+  const activeRoleLabel = formatRoleLabel(activeRole);
+  const allowUpload = canSubmitProposals(activeRole);
+  const maxUploadSizeMb = activeWorkspace?.max_upload_size_mb ?? 50;
 
   return (
     <div className="flex h-screen h-[100dvh] w-full flex-col overflow-hidden bg-white text-[#111827] lg:flex-row">
       <WorkspaceSidebar
-        tenantId={tenantId}
-        onTenantChange={setTenantId}
+        workspaceName={activeWorkspace?.name ?? null}
+        onOpenWorkspaceSelector={() => navigateHash("#/workspaces")}
         activeUserLabel={activeUserLabel}
-        activeRoute={activeRoute}
+        activeRoleLabel={activeRoleLabel}
+        onSignOut={handleSignOut}
+        activeRoute={effectiveRoute}
         onSelectRoute={handleSelectRoute}
         isOpen={isDrawerOpen}
         onClose={handleCloseDrawer}
@@ -165,20 +241,23 @@ export function App() {
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
         <WorkspaceUtilityBar
-          activeRoute={activeRoute}
+          activeRoute={effectiveRoute}
           activeProposalLabel={activeProposalLabel}
+          activeUserLabel={activeUserLabel}
           canExportDna={Boolean(selectedProposal?.dna)}
+          canSubmitProposals={allowUpload}
           isUploading={isUploading}
           onExportDna={handleExportDna}
           onTriggerUpload={() => uploadTriggerRef.current?.()}
           onReturnToProposals={() => handleSelectRoute("proposals")}
+          onSignOut={handleSignOut}
           isDrawerOpen={isDrawerOpen}
           onOpenDrawer={() => setIsDrawerOpen(true)}
           menuButtonRef={menuButtonRef}
         />
 
         {/* Mobile Pane Switcher (< lg) — Proposals route only */}
-        {activeRoute === "proposals" && (
+        {effectiveRoute === "proposals" && (
           <div
             role="tablist"
             aria-label="Workspace views"
@@ -221,6 +300,7 @@ export function App() {
             >
               <AlertCircle
                 aria-hidden="true"
+                strokeWidth={1.5}
                 className="h-[15px] w-[15px] shrink-0"
               />
               <span>{errorMessage}</span>
@@ -229,21 +309,45 @@ export function App() {
         )}
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-          {activeRoute === "proposals" && (
+          {effectiveRoute === "workspaces" && (
+            <WorkspaceSelectorView
+              onWorkspaceEntered={() => navigateHash("#/proposals")}
+            />
+          )}
+
+          {effectiveRoute === "proposals" && (
             <>
-              {/* Left Ingestion & Independently Scrollable Submissions Pane */}
               <div
                 className={`${
                   mobileView === "list" ? "flex" : "hidden lg:flex"
                 } min-h-0 w-full flex-1 flex-col gap-[20px] overflow-hidden bg-white px-[20px] pb-[16px] pt-[20px] lg:w-[408px] lg:flex-none lg:shrink-0 lg:border-r lg:border-[#e5e7eb] lg:px-[24px] lg:pt-[24px]`}
               >
                 <div className="shrink-0">
-                  <ProposalUploadZone
-                    isUploading={isUploading}
-                    onUpload={handleUpload}
-                    latestFile={latestFile}
-                    registerTrigger={registerUploadTrigger}
-                  />
+                  {allowUpload ? (
+                    <ProposalUploadZone
+                      isUploading={isUploading}
+                      onUpload={handleUpload}
+                      latestFile={latestFile}
+                      maxSizeMb={maxUploadSizeMb}
+                      registerTrigger={registerUploadTrigger}
+                    />
+                  ) : (
+                    <div className="flex items-start gap-[10px] rounded-[8px] border border-[#e5e7eb] bg-[#fafafa] px-[14px] py-[12px] text-[12px] leading-[18px] text-[#4b5563]">
+                      <Lock
+                        aria-hidden="true"
+                        strokeWidth={1.5}
+                        className="mt-[2px] h-[14px] w-[14px] shrink-0 text-[#4b5563]"
+                      />
+                      <span>
+                        Signed in as{" "}
+                        <strong className="font-semibold text-[#111827]">
+                          {activeRoleLabel}
+                        </strong>
+                        . Proposal submission is restricted to Student Submitter
+                        and Tenant Admin roles.
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <ProposalListSidebar
@@ -254,7 +358,6 @@ export function App() {
                 />
               </div>
 
-              {/* Right Independently Scrollable Proposal DNA Inspector Pane */}
               <div
                 className={`${
                   mobileView === "inspector" ? "flex" : "hidden lg:flex"
@@ -269,30 +372,34 @@ export function App() {
             </>
           )}
 
-          {activeRoute === "novelty" && (
-            <NoveltySimilarityView selectedProposal={selectedProposal} />
+          {effectiveRoute === "novelty" && (
+            <NoveltySimilarityView
+              selectedProposal={selectedProposal}
+              defaultThresholdPct={
+                activeWorkspace?.min_similarity_score_pct ?? 15
+              }
+            />
           )}
 
-          {activeRoute === "knowledge-graph" && <KnowledgeGraphView />}
+          {effectiveRoute === "knowledge-graph" && <KnowledgeGraphView />}
 
-          {activeRoute === "clearance" && (
+          {effectiveRoute === "clearance" && (
             <PitchClearanceView selectedProposal={selectedProposal} />
           )}
 
-          {activeRoute === "live-review" && (
+          {effectiveRoute === "live-review" && (
             <LiveReviewView selectedProposal={selectedProposal} />
           )}
 
-          {activeRoute === "audit" && (
-            <AuditBenchmarksView tenantId={tenantId} proposals={proposals} />
+          {effectiveRoute === "audit" && (
+            <AuditBenchmarksView
+              tenantId={activeWorkspace?.slug ?? "default-university"}
+              proposals={proposals}
+            />
           )}
 
-          {activeRoute === "settings" && (
-            <SettingsView
-              tenantId={tenantId}
-              onTenantChange={setTenantId}
-              selectedProposal={selectedProposal}
-            />
+          {effectiveRoute === "settings" && (
+            <SettingsView onSettingsSaved={updateActiveWorkspaceSettings} />
           )}
         </main>
       </div>

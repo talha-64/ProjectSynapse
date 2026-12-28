@@ -1,10 +1,13 @@
 # Agent / Local Session Artifacts
 .agents/skills/gravitas/SESSION_FAILURES.md
+.gravitas/
 
 # Environment & Secrets
 .env
 .env.*
 !.env.example
+!**/.env.example
+*.local
 *.pem
 *.key
 *.crt
@@ -44,6 +47,7 @@ build/
 node_modules/
 dist-ssr/
 .vite/
+.vitest/
 coverage/
 *.tsbuildinfo
 .eslintcache
@@ -69,6 +73,8 @@ pgdata/
 miniodata/
 neo4j/data/
 neo4j/logs/
+uploads/
+local_data/
 *.dump
 *.sql.gz
 
@@ -98,3 +104,5 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
+
+docs

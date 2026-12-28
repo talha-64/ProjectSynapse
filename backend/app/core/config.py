@@ -16,8 +16,9 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "ProjectSynapse Proposal Intelligence API"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = "0.2.0"
     API_V1_PREFIX: str = "/api/v1"
+    APP_ENV: Literal["development", "test", "production"] = "development"
 
     # Database
     DATABASE_URL: str = (
@@ -34,14 +35,32 @@ class Settings(BaseSettings):
     MINIO_SECURE: bool = False
 
     # Proposal DNA Extractor
-    DNA_EXTRACTOR_PROVIDER: Literal["mock", "openai_compatible", "groq", "gemini"] = "mock"
+    DNA_EXTRACTOR_PROVIDER: Literal["mock", "openai_compatible", "gemini"] = "mock"
     LLM_API_KEY: str | None = None
-    LLM_MODEL: str = "gemini-3.5-flash-lite"
+    LLM_MODEL: str = "gemini-2.0-flash"
     LLM_BASE_URL: str | None = None
     LLM_TIMEOUT_SECONDS: float = 60.0
 
-    # Upload validation
-    MAX_UPLOAD_SIZE_MB: int = Field(default=20, ge=1, le=200)
+    # Auth & Security Gateway
+    JWT_SECRET_KEY: str = "dev-insecure-change-me-in-production-min-32-bytes"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, ge=1, le=1440)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=14, ge=1, le=90)
+    PASSWORD_RESET_EXPIRE_MINUTES: int = Field(default=30, ge=5, le=240)
+    AUTH_RATE_LIMIT_REQUESTS: int = Field(default=10, ge=1, le=1000)
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+
+    # Strictly gated dev-header fallback (ONLY honored when APP_ENV=development AND True)
+    ALLOW_DEV_HEADER_AUTH: bool = False
+
+    # Workspace & Upload Defaults (aligned with Figma 21:104)
+    DEFAULT_WORKSPACE_SLUG: str = "default-university"
+    DEFAULT_WORKSPACE_NAME: str = "Computer Science · FYP Workspace"
+    DEFAULT_WORKSPACE_DESCRIPTION: str = (
+        "Final Year Project proposals, novelty analysis, and defense reviews."
+    )
+    MAX_UPLOAD_SIZE_MB: int = Field(default=50, ge=1, le=200)
+    DEFAULT_MIN_SIMILARITY_SCORE_PCT: int = Field(default=15, ge=0, le=100)
     ALLOWED_EXTENSIONS: tuple[str, ...] = (".pdf", ".docx")
 
     # CORS
@@ -49,8 +68,7 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
 
-    # Multi-tenancy dev placeholders
-    # TODO(auth): Replace dev defaults with verified OAuth2/JWT claims & RBAC.
+    # Legacy dev fallback identifiers (only used when dev-header auth is explicitly enabled)
     DEFAULT_TENANT_ID: str = "default-university"
     DEFAULT_USER_ID: str = "dev-user"
 

@@ -7,26 +7,38 @@ import { WorkspaceSidebar } from "../components/WorkspaceSidebar";
 import { WorkspaceUtilityBar } from "../components/WorkspaceUtilityBar";
 import type { ProposalDetail, ProposalSummary } from "../types/proposal";
 
-function DrawerHarness({ initialTenant = "default-university" }) {
-  const [tenantId, setTenantId] = useState(initialTenant);
+function DrawerHarness() {
   const [isOpen, setIsOpen] = useState(false);
+  const [switched, setSwitched] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   return (
     <div>
       <WorkspaceSidebar
-        tenantId={tenantId}
-        onTenantChange={setTenantId}
+        workspaceName={
+          switched ? "Software Engineering" : "Computer Science · FYP Workspace"
+        }
+        onOpenWorkspaceSelector={() => setSwitched(true)}
+        activeUserLabel="Muhammad Talha"
+        activeRoleLabel="Student Submitter"
+        onSignOut={vi.fn()}
+        activeRoute="proposals"
+        onSelectRoute={vi.fn()}
         isOpen={isOpen}
         onClose={() => setIsOpen(false)}
         onRestoreFocus={() => menuButtonRef.current?.focus()}
       />
       <WorkspaceUtilityBar
+        activeRoute="proposals"
         activeProposalLabel="Project Synapse"
+        activeUserLabel="Muhammad Talha"
         canExportDna={true}
+        canSubmitProposals={true}
         isUploading={false}
         onExportDna={vi.fn()}
         onTriggerUpload={vi.fn()}
+        onReturnToProposals={vi.fn()}
+        onSignOut={vi.fn()}
         isDrawerOpen={isOpen}
         onOpenDrawer={() => setIsOpen(true)}
         menuButtonRef={menuButtonRef}
@@ -79,7 +91,7 @@ const sampleDetail: ProposalDetail = {
 };
 
 describe("WorkspaceLayout (viewport-locked drawer & scroll panes)", () => {
-  it("opens mobile drawer with single #tenant-input, closes on Escape, and restores focus to hamburger button", () => {
+  it("opens mobile drawer with Workspace Switcher, closes on Escape, and restores focus to hamburger button", () => {
     render(<DrawerHarness />);
 
     const menuButton = screen.getByRole("button", {
@@ -88,20 +100,16 @@ describe("WorkspaceLayout (viewport-locked drawer & scroll panes)", () => {
     expect(menuButton).toHaveAttribute("aria-expanded", "false");
     expect(menuButton).toHaveAttribute("aria-controls", "workspace-drawer");
 
-    // Open drawer
     fireEvent.click(menuButton);
     expect(menuButton).toHaveAttribute("aria-expanded", "true");
     expect(
       screen.getByRole("dialog", { name: "Workspace navigation" })
     ).toBeInTheDocument();
 
-    // Only one #tenant-input exists in the DOM
-    const tenantInputs = document.querySelectorAll("#tenant-input");
-    expect(tenantInputs).toHaveLength(1);
-    fireEvent.change(tenantInputs[0], { target: { value: "cs-dept" } });
-    expect((tenantInputs[0] as HTMLInputElement).value).toBe("cs-dept");
+    expect(
+      screen.getByRole("button", { name: "Switch workspace" })
+    ).toHaveTextContent("Computer Science · FYP Workspace");
 
-    // Escape closes drawer and returns focus to hamburger trigger
     fireEvent.keyDown(document, { key: "Escape" });
     expect(menuButton).toHaveAttribute("aria-expanded", "false");
     expect(document.activeElement).toBe(menuButton);
@@ -161,7 +169,6 @@ describe("WorkspaceLayout (viewport-locked drawer & scroll panes)", () => {
     const dnaScroll = screen.getByTestId("dna-inspector-scroll");
     expect(dnaScroll.className).toContain("overflow-y-auto");
 
-    // Export button & Back to submissions button
     fireEvent.click(screen.getByRole("button", { name: "Export DNA JSON" }));
     expect(onExportDna).toHaveBeenCalledTimes(1);
 
@@ -170,13 +177,11 @@ describe("WorkspaceLayout (viewport-locked drawer & scroll panes)", () => {
     );
     expect(onBackToList).toHaveBeenCalledTimes(1);
 
-    // Collapse all hides section body text
     fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
     expect(
       screen.queryByText("Proposals are reviewed across disconnected archives.")
     ).not.toBeInTheDocument();
 
-    // Clicking a section jump pill re-expands that section
     fireEvent.click(screen.getByRole("button", { name: "Problem" }));
     expect(
       screen.getByText("Proposals are reviewed across disconnected archives.")

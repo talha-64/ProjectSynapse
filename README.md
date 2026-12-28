@@ -16,7 +16,14 @@ Multi-tenant proposal intelligence and novelty analysis platform designed for ac
   - `MockDNAExtractor`: Deterministic offline extractor synthesizing `proposed_solution` across Abstract, Introduction, and Methodology when no standalone heading exists.
   - `LLMProposalDNAExtractor`: Provider-agnostic (`openai_compatible`, `groq`, and `gemini`) structured JSON extractor enforcing the strict Pydantic v2 `ProposalDNA` schema with automatic validation-error retry.
 - **Non-Blocking Duplicate Hash Tracking**: Re-uploading a proposal with an existing `sha256_hash` in the same tenant creates a new proposal record while logging a non-blocking warning in `extraction_metadata.warnings`.
-- **Multi-Tenant Isolation**: Every API query filters explicitly by `tenant_id` (`X-Tenant-ID` placeholder header until OAuth2/JWT auth is wired).
+- **Multi-Tenant Isolation**: Every API query filters explicitly by `tenant_id` resolved from verified Bearer JWT + `workspace_memberships` records.
+
+## Auth & Security Gateway (OAuth2/JWT, Multi-Tenant Workspaces & RBAC)
+
+- **Authentication (`/api/v1/auth`)**: `register` (12+ char password, `student_submitter` / `supervisor` / `faculty_evaluator`), `login`, `refresh` (opaque SHA-256 hashed rotating tokens with family-wide replay revocation), `logout`, `password-reset/request` & `password-reset/confirm`, and `me`. Protected by a sliding-window rate limiter (`429 Too Many Requests`).
+- **Workspaces & RBAC (`/api/v1/workspaces`)**: Canonical roles (`student_submitter`, `supervisor`, `faculty_evaluator`, `tenant_admin`), workspace listing with live proposal counts, workspace switching (workspace-scoped JWT), canonical 5-row Role Permissions Matrix (`GET /api/v1/workspaces/current/rbac`), and `tenant_admin`-only configuration persistence (`PATCH /api/v1/workspaces/current/settings`, defaulting to `50 MB` max upload and `15%` min similarity).
+- **Web Portal Auth & RBAC UI**: Figma-grounded Sign In, Create Account, Reset Password (request + confirmation + `#/reset-password?token=...`), Choose a Workspace, 2-column Tenant & RBAC Settings, single-flight refresh-on-401, and role-gated actions.
+- **Dev-Header Fallback**: `ALLOW_DEV_HEADER_AUTH` defaults to `false` and is only honored when both `APP_ENV=development` and `ALLOW_DEV_HEADER_AUTH=true`.
 
 ---
 

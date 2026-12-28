@@ -44,12 +44,14 @@ const MATCH_FIXTURES: SimilarityMatchFixture[] = [
 
 interface NoveltySimilarityViewProps {
   selectedProposal: ProposalDetail | null;
+  defaultThresholdPct?: number;
 }
 
 export function NoveltySimilarityView({
   selectedProposal,
+  defaultThresholdPct = 15,
 }: NoveltySimilarityViewProps) {
-  const [thresholdPct, setThresholdPct] = useState(45);
+  const [thresholdPct, setThresholdPct] = useState(defaultThresholdPct);
   const [semanticWeight, setSemanticWeight] = useState(55);
   const [jaccardWeight, setJaccardWeight] = useState(25);
   const [astWeight, setAstWeight] = useState(20);

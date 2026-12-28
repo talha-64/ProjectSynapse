@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
-import { X } from "lucide-react";
-import chevronDownIcon from "../assets/figma/chevron-down.svg";
+import { LogOut, X } from "lucide-react";
 import chevronUpDownIcon from "../assets/figma/chevron-up-down.svg";
 import dnaMarkIcon from "../assets/figma/dna-mark.svg";
 import navAuditIcon from "../assets/figma/nav-audit.svg";
@@ -11,14 +10,16 @@ import navProposalsIcon from "../assets/figma/nav-proposals.svg";
 import navReviewIcon from "../assets/figma/nav-review.svg";
 import navSettingsIcon from "../assets/figma/nav-settings.svg";
 import userIcon from "../assets/figma/user.svg";
-import { WORKSPACE_ROUTES, type WorkspaceRouteId } from "../types/navigation";
+import { WORKSPACE_ROUTES, type AppRouteId, type WorkspaceRouteId } from "../types/navigation";
 
 export interface WorkspaceSidebarProps {
-  tenantId: string;
-  onTenantChange: (tenantId: string) => void;
-  activeUserLabel?: string;
-  activeRoute?: WorkspaceRouteId;
-  onSelectRoute?: (route: WorkspaceRouteId) => void;
+  workspaceName: string | null;
+  onOpenWorkspaceSelector: () => void;
+  activeUserLabel: string;
+  activeRoleLabel: string;
+  onSignOut: () => void;
+  activeRoute: AppRouteId;
+  onSelectRoute: (route: WorkspaceRouteId) => void;
   isOpen: boolean;
   onClose: () => void;
   onRestoreFocus?: () => void;
@@ -35,10 +36,12 @@ const ROUTE_ICONS: Record<WorkspaceRouteId, string> = {
 };
 
 export function WorkspaceSidebar({
-  tenantId,
-  onTenantChange,
-  activeUserLabel = "Workspace Submitter",
-  activeRoute = "proposals",
+  workspaceName,
+  onOpenWorkspaceSelector,
+  activeUserLabel,
+  activeRoleLabel,
+  onSignOut,
+  activeRoute,
   onSelectRoute,
   isOpen,
   onClose,
@@ -77,7 +80,7 @@ export function WorkspaceSidebar({
   }, [isOpen, onClose, onRestoreFocus]);
 
   const handleNavClick = (routeId: WorkspaceRouteId) => {
-    onSelectRoute?.(routeId);
+    onSelectRoute(routeId);
     onClose();
   };
 
@@ -127,26 +130,27 @@ export function WorkspaceSidebar({
               onClick={onClose}
               className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[6px] text-[#4b5563] transition hover:bg-[#f3f4f6] hover:text-[#111827] lg:hidden"
             >
-              <X aria-hidden="true" className="h-[16px] w-[16px]" />
+              <X aria-hidden="true" strokeWidth={1.5} className="h-[16px] w-[16px]" />
             </button>
           </div>
 
-          {/* Single #tenant-input Workspace selector */}
-          <div className="flex h-[52px] w-full shrink-0 items-center justify-between gap-2 rounded-[8px] border border-[#e5e7eb] bg-white px-[12px] focus-within:border-[#0f766e] focus-within:ring-1 focus-within:ring-[#0f766e]">
+          {/* Authenticated Workspace Switcher (replaces free-text #tenant-input) */}
+          <button
+            type="button"
+            aria-label="Switch workspace"
+            onClick={() => {
+              onOpenWorkspaceSelector();
+              onClose();
+            }}
+            className="flex h-[52px] w-full shrink-0 items-center justify-between gap-2 rounded-[8px] border border-[#e5e7eb] bg-white px-[12px] text-left transition hover:border-[#d1d5db] hover:bg-[#fafafa] focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e]"
+          >
             <div className="flex min-w-0 flex-1 flex-col">
-              <label
-                htmlFor="tenant-input"
-                className="text-[11px] font-medium leading-[16px] text-[#4b5563]"
-              >
+              <span className="text-[11px] font-medium leading-[16px] text-[#4b5563]">
                 Workspace
-              </label>
-              <input
-                id="tenant-input"
-                type="text"
-                value={tenantId}
-                onChange={(e) => onTenantChange(e.target.value)}
-                className="w-full truncate bg-transparent text-[12px] font-semibold leading-[16px] text-[#111827] focus:outline-none"
-              />
+              </span>
+              <span className="truncate text-[12px] font-semibold leading-[16px] text-[#111827]">
+                {workspaceName ?? "Select a workspace"}
+              </span>
             </div>
             <img
               src={chevronUpDownIcon}
@@ -154,9 +158,9 @@ export function WorkspaceSidebar({
               aria-hidden="true"
               className="h-[14px] w-[14px] shrink-0"
             />
-          </div>
+          </button>
 
-          {/* Main navigation */}
+          {/* Main navigation (7 canonical routes from DESIGN.md) */}
           <nav
             aria-label="Main navigation"
             className="flex min-h-0 flex-1 flex-col gap-[4px] overflow-y-auto"
@@ -213,15 +217,18 @@ export function WorkspaceSidebar({
                 {activeUserLabel}
               </span>
               <span className="truncate text-[12px] font-normal text-[#4b5563]">
-                Student Submitter
+                {activeRoleLabel}
               </span>
             </div>
-            <img
-              src={chevronDownIcon}
-              alt=""
-              aria-hidden="true"
-              className="h-[14px] w-[14px] shrink-0"
-            />
+            <button
+              type="button"
+              aria-label="Sign out"
+              title="Sign out"
+              onClick={onSignOut}
+              className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[6px] text-[#4b5563] transition hover:bg-[#f3f4f6] hover:text-[#111827]"
+            >
+              <LogOut aria-hidden="true" strokeWidth={1.5} className="h-[14px] w-[14px]" />
+            </button>
           </div>
         </div>
       </aside>

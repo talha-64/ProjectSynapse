@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { AuthProvider } from "../context/AuthContext";
 import { parseHashRoute, routeToHash } from "../types/navigation";
 
 vi.mock("../api/proposals", () => ({
@@ -14,27 +15,104 @@ vi.mock("../api/proposals", () => ({
   ingestProposal: vi.fn(),
 }));
 
+vi.mock("../api/workspaces", () => ({
+  listWorkspaces: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  switchWorkspace: vi.fn(),
+  getWorkspaceRBAC: vi.fn().mockResolvedValue({
+    workspace: {
+      id: "ws-1",
+      slug: "default-university",
+      name: "Computer Science · FYP Workspace",
+      description: "FYP workspace",
+      role: "tenant_admin",
+      proposal_count: 0,
+      isolation_enforced: true,
+      max_upload_size_mb: 50,
+      min_similarity_score_pct: 15,
+    },
+    active_role: "tenant_admin",
+    can_manage_settings: true,
+    permissions: [
+      {
+        key: "view_proposals",
+        label: "View proposals",
+        student_submitter: "Own team",
+        supervisor: "Assigned teams",
+        faculty_evaluator: "allowed",
+        tenant_admin: "allowed",
+      },
+    ],
+    settings: {
+      isolation_enforced: true,
+      max_upload_size_mb: 50,
+      min_similarity_score_pct: 15,
+    },
+  }),
+  updateWorkspaceSettings: vi.fn(),
+}));
+
+const initialSession = {
+  user: {
+    id: "user-1",
+    email: "admin@univ.edu",
+    full_name: "Dr. Hira Khan",
+    registration_id: null,
+    is_active: true,
+    created_at: "2026-12-20T00:00:00Z",
+  },
+  workspaces: [
+    {
+      id: "ws-1",
+      slug: "default-university",
+      name: "Computer Science · FYP Workspace",
+      description: "FYP workspace",
+      role: "tenant_admin" as const,
+      proposal_count: 0,
+      isolation_enforced: true,
+      max_upload_size_mb: 50,
+      min_similarity_score_pct: 15,
+    },
+  ],
+  activeWorkspace: {
+    id: "ws-1",
+    slug: "default-university",
+    name: "Computer Science · FYP Workspace",
+    description: "FYP workspace",
+    role: "tenant_admin" as const,
+    proposal_count: 0,
+    isolation_enforced: true,
+    max_upload_size_mb: 50,
+    min_similarity_score_pct: 15,
+  },
+  activeRole: "tenant_admin" as const,
+};
+
 describe("WorkspaceNavigation (7 routes, hash persistence & drawer close)", () => {
   beforeEach(() => {
     window.location.hash = "#/proposals";
   });
 
   it("parses valid and invalid hashes predictably", () => {
-    expect(parseHashRoute("#/novelty")).toBe("novelty");
-    expect(parseHashRoute("#/knowledge-graph")).toBe("knowledge-graph");
-    expect(parseHashRoute("#/clearance")).toBe("clearance");
-    expect(parseHashRoute("#/live-review")).toBe("live-review");
-    expect(parseHashRoute("#/audit")).toBe("audit");
-    expect(parseHashRoute("#/settings")).toBe("settings");
-    expect(parseHashRoute("#/unknown-route")).toBe("proposals");
-    expect(parseHashRoute("")).toBe("proposals");
+    expect(parseHashRoute("#/novelty").route).toBe("novelty");
+    expect(parseHashRoute("#/knowledge-graph").route).toBe("knowledge-graph");
+    expect(parseHashRoute("#/clearance").route).toBe("clearance");
+    expect(parseHashRoute("#/live-review").route).toBe("live-review");
+    expect(parseHashRoute("#/audit").route).toBe("audit");
+    expect(parseHashRoute("#/settings").route).toBe("settings");
+    expect(parseHashRoute("#/sign-in").route).toBe("sign-in");
+    expect(parseHashRoute("#/reset-password?token=abc").query.get("token")).toBe("abc");
+    expect(parseHashRoute("#/unknown-route").route).toBe("proposals");
+    expect(parseHashRoute("").route).toBe("proposals");
     expect(routeToHash("settings")).toBe("#/settings");
   });
 
-  it("switches across all 7 sidebar routes, updates aria-current and hash, and updates utility bar actions", async () => {
-    render(<App />);
+  it("switches across all 7 sidebar routes, updates aria-current and hash", async () => {
+    render(
+      <AuthProvider initialSession={initialSession}>
+        <App />
+      </AuthProvider>
+    );
 
-    // Default route is Proposals
     const proposalsBtn = screen.getByRole("button", { name: "Proposals" });
     expect(proposalsBtn).toHaveAttribute("aria-current", "page");
     expect(
@@ -74,11 +152,6 @@ describe("WorkspaceNavigation (7 routes, hash persistence & drawer close)", () =
         expectedHash: "#/audit",
         headingText: "Audit & Benchmarks",
       },
-      {
-        buttonName: "Settings",
-        expectedHash: "#/settings",
-        headingText: "Settings",
-      },
     ];
 
     for (const check of secondaryChecks) {
@@ -90,34 +163,24 @@ describe("WorkspaceNavigation (7 routes, hash persistence & drawer close)", () =
       expect(
         screen.getByRole("heading", { level: 1, name: check.headingText })
       ).toBeInTheDocument();
-      expect(
-        screen.getByRole("button", { name: "Return to Proposals" })
-      ).toBeInTheDocument();
     }
 
-    // SettingsView uses distinct #settings-tenant-input and stays synced with #tenant-input
-    expect(document.querySelectorAll("#tenant-input")).toHaveLength(1);
-    const settingsTenantInput = screen.getByLabelText(
-      "Active Tenant Identifier (X-Tenant-ID)"
-    ) as HTMLInputElement;
-    expect(settingsTenantInput.id).toBe("settings-tenant-input");
-    fireEvent.change(settingsTenantInput, { target: { value: "se-dept" } });
+    // Settings route loads 2-column Tenant & RBAC Settings
+    const settingsBtn = screen.getByRole("button", { name: "Settings" });
+    fireEvent.click(settingsBtn);
+    expect(settingsBtn).toHaveAttribute("aria-current", "page");
+    expect(window.location.hash).toBe("#/settings");
     expect(
-      (document.querySelector("#tenant-input") as HTMLInputElement).value
-    ).toBe("se-dept");
-
-    // Clicking Return to Proposals navigates back to Proposals
-    fireEvent.click(
-      screen.getByRole("button", { name: "Return to Proposals" })
-    );
-    expect(window.location.hash).toBe("#/proposals");
-    expect(
-      screen.getByRole("button", { name: "Proposals" })
-    ).toHaveAttribute("aria-current", "page");
+      await screen.findByRole("heading", { level: 1, name: "Role permissions" })
+    ).toBeInTheDocument();
   });
 
   it("closes the mobile hamburger drawer on route selection and responds to hashchange (Back/Forward)", async () => {
-    render(<App />);
+    render(
+      <AuthProvider initialSession={initialSession}>
+        <App />
+      </AuthProvider>
+    );
 
     const menuButton = screen.getByRole("button", {
       name: "Open workspace navigation",
@@ -125,7 +188,6 @@ describe("WorkspaceNavigation (7 routes, hash persistence & drawer close)", () =
     fireEvent.click(menuButton);
     expect(menuButton).toHaveAttribute("aria-expanded", "true");
 
-    // Selecting a route inside the open drawer closes it
     fireEvent.click(
       screen.getByRole("button", { name: "Novelty & Similarity" })
     );
@@ -134,7 +196,6 @@ describe("WorkspaceNavigation (7 routes, hash persistence & drawer close)", () =
       screen.getByRole("heading", { level: 1, name: "Novelty & Similarity" })
     ).toBeInTheDocument();
 
-    // Simulate browser Back/Forward via hashchange
     window.location.hash = "#/audit";
     fireEvent(window, new HashChangeEvent("hashchange"));
 

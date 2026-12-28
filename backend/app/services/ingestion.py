@@ -97,9 +97,16 @@ class ProposalIngestionService:
         self.parser = parser
         self.extractor = extractor
 
-    def _validate_upload(self, filename: str, file_bytes: bytes) -> None:
+    def _validate_upload(
+        self,
+        filename: str,
+        file_bytes: bytes,
+        max_upload_size_mb: int | None = None,
+    ) -> None:
         if not filename or not filename.strip():
-            raise FileValidationError("Uploaded file must have a valid filename.", status_code=400)
+            raise FileValidationError(
+                "Uploaded file must have a valid filename.", status_code=400
+            )
 
         ext = Path(filename).suffix.lower()
         if ext not in self.settings.ALLOWED_EXTENSIONS:
@@ -112,9 +119,11 @@ class ProposalIngestionService:
         if not file_bytes:
             raise FileValidationError("Uploaded file is empty.", status_code=400)
 
-        if len(file_bytes) > self.settings.max_upload_size_bytes:
+        effective_limit_mb = max_upload_size_mb or self.settings.MAX_UPLOAD_SIZE_MB
+        effective_limit_bytes = effective_limit_mb * 1024 * 1024
+        if len(file_bytes) > effective_limit_bytes:
             raise FileValidationError(
-                f"File exceeds maximum allowed size of {self.settings.MAX_UPLOAD_SIZE_MB} MB.",
+                f"File exceeds maximum allowed size of {effective_limit_mb} MB.",
                 status_code=413,
             )
 
@@ -138,8 +147,9 @@ class ProposalIngestionService:
         filename: str,
         content_type: str,
         file_bytes: bytes,
+        max_upload_size_mb: int | None = None,
     ) -> Proposal:
-        self._validate_upload(filename, file_bytes)
+        self._validate_upload(filename, file_bytes, max_upload_size_mb=max_upload_size_mb)
 
         sha256_hash = compute_sha256(file_bytes)
         existing_duplicate_ids = self._find_existing_hash_ids(db, tenant_id, sha256_hash)
@@ -220,11 +230,20 @@ class ProposalIngestionService:
             raise
 
     @staticmethod
-    def get_proposal(db: Session, tenant_id: str, proposal_id: str) -> Proposal | None:
+    def get_proposal(
+        db: Session,
+        tenant_id: str,
+        proposal_id: str,
+        *,
+        uploaded_by: str | None = None,
+    ) -> Proposal | None:
+        filters = [Proposal.id == proposal_id, Proposal.tenant_id == tenant_id]
+        if uploaded_by is not None:
+            filters.append(Proposal.uploaded_by == uploaded_by)
         stmt = (
             select(Proposal)
             .options(joinedload(Proposal.dna_record))
-            .where(Proposal.id == proposal_id, Proposal.tenant_id == tenant_id)
+            .where(*filters)
         )
         return db.execute(stmt).scalar_one_or_none()
 
@@ -234,12 +253,15 @@ class ProposalIngestionService:
         tenant_id: str,
         *,
         status: ProposalStatus | None = None,
+        uploaded_by: str | None = None,
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[Proposal], int]:
         base_filter = [Proposal.tenant_id == tenant_id]
         if status is not None:
             base_filter.append(Proposal.status == status)
+        if uploaded_by is not None:
+            base_filter.append(Proposal.uploaded_by == uploaded_by)
 
         total_stmt = select(func.count(Proposal.id)).where(*base_filter)
         total = int(db.execute(total_stmt).scalar_one())
