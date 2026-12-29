@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { LogOut, X } from "lucide-react";
+import { Home, LogOut, ShieldCheck, UserPlus, X } from "lucide-react";
 import chevronUpDownIcon from "../assets/figma/chevron-up-down.svg";
 import dnaMarkIcon from "../assets/figma/dna-mark.svg";
 import navAuditIcon from "../assets/figma/nav-audit.svg";
@@ -10,13 +10,19 @@ import navProposalsIcon from "../assets/figma/nav-proposals.svg";
 import navReviewIcon from "../assets/figma/nav-review.svg";
 import navSettingsIcon from "../assets/figma/nav-settings.svg";
 import userIcon from "../assets/figma/user.svg";
-import { WORKSPACE_ROUTES, type AppRouteId, type WorkspaceRouteId } from "../types/navigation";
+import type { WorkspaceRole } from "../types/auth";
+import {
+  getAllowedRoutesForRole,
+  type AppRouteId,
+  type WorkspaceRouteId,
+} from "../types/navigation";
 
 export interface WorkspaceSidebarProps {
   workspaceName: string | null;
   onOpenWorkspaceSelector: () => void;
   activeUserLabel: string;
   activeRoleLabel: string;
+  activeRole: WorkspaceRole | null;
   onSignOut: () => void;
   activeRoute: AppRouteId;
   onSelectRoute: (route: WorkspaceRouteId) => void;
@@ -25,7 +31,7 @@ export interface WorkspaceSidebarProps {
   onRestoreFocus?: () => void;
 }
 
-const ROUTE_ICONS: Record<WorkspaceRouteId, string> = {
+const ROUTE_SVG_ICONS: Partial<Record<WorkspaceRouteId, string>> = {
   proposals: navProposalsIcon,
   novelty: navNoveltyIcon,
   "knowledge-graph": navGraphIcon,
@@ -35,11 +41,35 @@ const ROUTE_ICONS: Record<WorkspaceRouteId, string> = {
   settings: navSettingsIcon,
 };
 
+function renderRouteIcon(routeId: WorkspaceRouteId) {
+  const svgSrc = ROUTE_SVG_ICONS[routeId];
+  if (svgSrc) {
+    return (
+      <img
+        src={svgSrc}
+        alt=""
+        aria-hidden="true"
+        className="h-[17px] w-[17px] shrink-0"
+      />
+    );
+  }
+  if (routeId === "home") {
+    return <Home aria-hidden="true" strokeWidth={1.5} className="h-[16px] w-[16px] shrink-0" />;
+  }
+  if (routeId === "governance") {
+    return (
+      <ShieldCheck aria-hidden="true" strokeWidth={1.5} className="h-[16px] w-[16px] shrink-0" />
+    );
+  }
+  return <UserPlus aria-hidden="true" strokeWidth={1.5} className="h-[16px] w-[16px] shrink-0" />;
+}
+
 export function WorkspaceSidebar({
   workspaceName,
   onOpenWorkspaceSelector,
   activeUserLabel,
   activeRoleLabel,
+  activeRole,
   onSignOut,
   activeRoute,
   onSelectRoute,
@@ -49,6 +79,8 @@ export function WorkspaceSidebar({
 }: WorkspaceSidebarProps) {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const wasOpenRef = useRef(false);
+
+  const navRoutes = getAllowedRoutesForRole(activeRole);
 
   useEffect(() => {
     if (!isOpen) {
@@ -134,7 +166,7 @@ export function WorkspaceSidebar({
             </button>
           </div>
 
-          {/* Authenticated Workspace Switcher (replaces free-text #tenant-input) */}
+          {/* Authenticated Workspace Switcher */}
           <button
             type="button"
             aria-label="Switch workspace"
@@ -160,7 +192,7 @@ export function WorkspaceSidebar({
             />
           </button>
 
-          {/* Main navigation (7 canonical routes from DESIGN.md) */}
+          {/* Role-Filtered Main Navigation */}
           <nav
             aria-label="Main navigation"
             className="flex min-h-0 flex-1 flex-col gap-[4px] overflow-y-auto"
@@ -171,7 +203,7 @@ export function WorkspaceSidebar({
               </span>
             </div>
             <ul className="flex flex-col gap-[4px]">
-              {WORKSPACE_ROUTES.map((item) => {
+              {navRoutes.map((item) => {
                 const isActive = item.id === activeRoute;
                 return (
                   <li key={item.id}>
@@ -185,12 +217,7 @@ export function WorkspaceSidebar({
                           : "font-medium text-[#4b5563] hover:bg-[#f3f4f6]/60 hover:text-[#111827]"
                       }`}
                     >
-                      <img
-                        src={ROUTE_ICONS[item.id]}
-                        alt=""
-                        aria-hidden="true"
-                        className="h-[17px] w-[17px] shrink-0"
-                      />
+                      {renderRouteIcon(item.id)}
                       <span className="min-w-0 flex-1">{item.label}</span>
                     </button>
                   </li>

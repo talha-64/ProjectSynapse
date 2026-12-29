@@ -21,12 +21,17 @@ vi.mock("../api/workspaces", () => ({
       name: "Software Engineering · FYP",
       description: "SE proposals",
       role: "faculty_evaluator",
+      is_convener: false,
+      registration_id: null,
       proposal_count: 12,
       isolation_enforced: true,
       max_upload_size_mb: 50,
       min_similarity_score_pct: 15,
+      min_team_size: 2,
+      max_team_size: 4,
     },
     active_role: "faculty_evaluator",
+    is_convener: false,
   }),
   getWorkspaceRBAC: vi.fn(),
   updateWorkspaceSettings: vi.fn(),
@@ -45,7 +50,8 @@ describe("WorkspaceSelector & role-gated upload visibility", () => {
             full_name: "Touseef Javaid",
             registration_id: null,
             is_active: true,
-            created_at: "2026-12-20T00:00:00Z",
+            must_change_password: false,
+            created_at: "2026-12-28T00:00:00Z",
           },
           workspaces: [
             {
@@ -54,10 +60,14 @@ describe("WorkspaceSelector & role-gated upload visibility", () => {
               name: "Computer Science · FYP Workspace",
               description: "CS proposals",
               role: "supervisor",
+              is_convener: false,
+              registration_id: null,
               proposal_count: 38,
               isolation_enforced: true,
               max_upload_size_mb: 50,
               min_similarity_score_pct: 15,
+              min_team_size: 2,
+              max_team_size: 4,
             },
             {
               id: "ws-2",
@@ -65,10 +75,14 @@ describe("WorkspaceSelector & role-gated upload visibility", () => {
               name: "Software Engineering · FYP",
               description: "SE proposals",
               role: "faculty_evaluator",
+              is_convener: false,
+              registration_id: null,
               proposal_count: 12,
               isolation_enforced: true,
               max_upload_size_mb: 50,
               min_similarity_score_pct: 15,
+              min_team_size: 2,
+              max_team_size: 4,
             },
           ],
           activeWorkspace: null,
@@ -90,10 +104,10 @@ describe("WorkspaceSelector & role-gated upload visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: /Enter Workspace/i }));
 
     await waitFor(() => {
-      expect(window.location.hash).toBe("#/proposals");
+      expect(window.location.hash).toBe("#/home");
     });
 
-    // Faculty Evaluator cannot submit proposals: Upload CTA hidden, read-only banner shown
+    fireEvent.click(screen.getAllByRole("button", { name: "Proposals" })[0]);
     expect(
       screen.queryByRole("button", { name: "Upload Proposal" })
     ).not.toBeInTheDocument();

@@ -4,10 +4,7 @@ export type WorkspaceRole =
   | "faculty_evaluator"
   | "tenant_admin";
 
-export type SelfRegisterRole =
-  | "student_submitter"
-  | "supervisor"
-  | "faculty_evaluator";
+export type ProvisionableStaffRole = "supervisor" | "faculty_evaluator";
 
 export const ROLE_LABELS: Record<WorkspaceRole, string> = {
   student_submitter: "Student Submitter",
@@ -35,6 +32,7 @@ export interface UserProfile {
   full_name: string;
   registration_id: string | null;
   is_active: boolean;
+  must_change_password: boolean;
   created_at: string;
 }
 
@@ -44,10 +42,14 @@ export interface WorkspaceSummary {
   name: string;
   description: string;
   role: WorkspaceRole;
+  is_convener: boolean;
+  registration_id: string | null;
   proposal_count: number;
   isolation_enforced: boolean;
   max_upload_size_mb: number;
   min_similarity_score_pct: number;
+  min_team_size: number;
+  max_team_size: number;
 }
 
 export interface AuthTokenResponse {
@@ -59,6 +61,7 @@ export interface AuthTokenResponse {
   workspaces: WorkspaceSummary[];
   active_workspace: WorkspaceSummary | null;
   active_role: WorkspaceRole | null;
+  is_convener: boolean;
 }
 
 export interface MeResponse {
@@ -66,6 +69,7 @@ export interface MeResponse {
   workspaces: WorkspaceSummary[];
   active_workspace: WorkspaceSummary | null;
   active_role: WorkspaceRole | null;
+  is_convener: boolean;
 }
 
 export interface WorkspaceListResponse {
@@ -79,6 +83,7 @@ export interface WorkspaceSwitchResponse {
   expires_in: number;
   active_workspace: WorkspaceSummary;
   active_role: WorkspaceRole;
+  is_convener: boolean;
 }
 
 export interface RolePermissionRow {
@@ -94,12 +99,134 @@ export interface TenantSettings {
   isolation_enforced: boolean;
   max_upload_size_mb: number;
   min_similarity_score_pct: number;
+  min_team_size: number;
+  max_team_size: number;
 }
 
 export interface WorkspaceRBACResponse {
   workspace: WorkspaceSummary;
   active_role: WorkspaceRole;
+  is_convener: boolean;
   can_manage_settings: boolean;
   permissions: RolePermissionRow[];
+  scope_rules: string[];
   settings: TenantSettings;
+}
+
+export type TeamStatus = "forming" | "awaiting_supervisor" | "active" | "archived";
+export type TeamInviteStatus = "accepted" | "pending" | "declined" | "revoked";
+
+export interface TeamMember {
+  id: string;
+  user_id: string | null;
+  full_name: string | null;
+  email: string;
+  registration_id: string | null;
+  role_in_team: "lead" | "member";
+  invite_status: TeamInviteStatus;
+  is_current_user: boolean;
+}
+
+export interface Team {
+  id: string;
+  workspace_id: string;
+  team_name: string;
+  cohort: string;
+  lead_user_id: string;
+  supervisor_user_id: string | null;
+  supervisor_name: string | null;
+  status: TeamStatus;
+  join_code: string;
+  join_code_enabled: boolean;
+  join_code_rotated_at: string | null;
+  is_lead: boolean;
+  accepted_member_count: number;
+  min_team_size: number;
+  max_team_size: number;
+  can_invite_more: boolean;
+  upload_unlocked: boolean;
+  members: TeamMember[];
+  created_at: string;
+}
+
+export interface MyTeamOverview {
+  team: Team | null;
+  min_team_size: number;
+  max_team_size: number;
+  max_upload_size_mb: number;
+}
+
+export interface AssignedStudentItem {
+  user_id: string;
+  full_name: string;
+  email: string;
+  registration_id: string | null;
+  team_id: string;
+  team_name: string;
+  team_status: TeamStatus;
+  role_in_team: "lead" | "member";
+}
+
+export interface AssignedRoster {
+  teams: Team[];
+  students: AssignedStudentItem[];
+}
+
+export interface StaffAccount {
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: WorkspaceRole;
+  is_convener: boolean;
+  invite_status: string;
+  credentials_status: string;
+  must_change_password: boolean;
+  created_at: string;
+}
+
+export interface ProvisionStaffResponse {
+  staff: StaffAccount;
+  temporary_password: string;
+}
+
+export interface GovernanceTeamItem {
+  id: string;
+  team_name: string;
+  cohort: string;
+  lead_name: string | null;
+  status: TeamStatus;
+  member_count: number;
+  max_team_size: number;
+  join_code: string;
+  join_code_enabled: boolean;
+  supervisor_user_id: string | null;
+  supervisor_name: string | null;
+}
+
+export interface GovernanceSupervisorOption {
+  user_id: string;
+  full_name: string;
+  email: string;
+}
+
+export interface GovernanceStudentItem {
+  user_id: string;
+  full_name: string;
+  email: string;
+  registration_id: string | null;
+  team_id: string | null;
+  team_name: string | null;
+  team_status: TeamStatus | null;
+  role_in_team: string | null;
+  supervisor_user_id: string | null;
+  supervisor_name: string | null;
+}
+
+export interface GovernanceOverview {
+  can_edit: boolean;
+  active_role: WorkspaceRole;
+  is_convener: boolean;
+  teams: GovernanceTeamItem[];
+  supervisors: GovernanceSupervisorOption[];
+  students: GovernanceStudentItem[];
 }

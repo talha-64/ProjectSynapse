@@ -1,13 +1,23 @@
+import type { WorkspaceRole } from "./auth";
+
 export type WorkspaceRouteId =
+  | "home"
   | "proposals"
   | "novelty"
   | "knowledge-graph"
   | "clearance"
   | "live-review"
   | "audit"
+  | "governance"
+  | "staff-provisioning"
   | "settings";
 
-export type AuthRouteId = "sign-in" | "sign-up" | "reset-password";
+export type AuthRouteId =
+  | "sign-in"
+  | "sign-up"
+  | "reset-password"
+  | "first-login-password";
+
 export type AppRouteId = WorkspaceRouteId | AuthRouteId | "workspaces";
 
 export interface WorkspaceRouteMeta {
@@ -19,6 +29,13 @@ export interface WorkspaceRouteMeta {
 }
 
 export const WORKSPACE_ROUTES: WorkspaceRouteMeta[] = [
+  {
+    id: "home",
+    hash: "#/home",
+    label: "Home",
+    title: "Workspace Home",
+    sliceLabel: "Overview",
+  },
   {
     id: "proposals",
     hash: "#/proposals",
@@ -62,6 +79,20 @@ export const WORKSPACE_ROUTES: WorkspaceRouteMeta[] = [
     sliceLabel: "Slice 6 Preview · Pending Backend Wiring",
   },
   {
+    id: "governance",
+    hash: "#/governance",
+    label: "Governance",
+    title: "Convener Allocation & Registration IDs",
+    sliceLabel: "Governance",
+  },
+  {
+    id: "staff-provisioning",
+    hash: "#/staff-provisioning",
+    label: "Staff Provisioning",
+    title: "Staff Provisioning",
+    sliceLabel: "Tenant administration",
+  },
+  {
     id: "settings",
     hash: "#/settings",
     label: "Settings",
@@ -69,6 +100,70 @@ export const WORKSPACE_ROUTES: WorkspaceRouteMeta[] = [
     sliceLabel: "Tenant administration",
   },
 ];
+
+const ROLE_ALLOWED_ROUTES: Record<WorkspaceRole, WorkspaceRouteId[]> = {
+  student_submitter: [
+    "home",
+    "proposals",
+    "novelty",
+    "knowledge-graph",
+    "clearance",
+    "settings",
+  ],
+  supervisor: [
+    "home",
+    "proposals",
+    "novelty",
+    "knowledge-graph",
+    "clearance",
+    "live-review",
+    "settings",
+  ],
+  faculty_evaluator: [
+    "home",
+    "proposals",
+    "novelty",
+    "knowledge-graph",
+    "clearance",
+    "live-review",
+    "audit",
+    "governance",
+    "settings",
+  ],
+  tenant_admin: [
+    "home",
+    "proposals",
+    "novelty",
+    "knowledge-graph",
+    "clearance",
+    "live-review",
+    "audit",
+    "governance",
+    "staff-provisioning",
+    "settings",
+  ],
+};
+
+export function getAllowedRoutesForRole(
+  role: WorkspaceRole | null | undefined
+): WorkspaceRouteMeta[] {
+  if (!role) return [];
+  const allowedIds = new Set(ROLE_ALLOWED_ROUTES[role] ?? []);
+  return WORKSPACE_ROUTES.filter((r) => allowedIds.has(r.id)).map((r) => {
+    if (role === "supervisor" && r.id === "live-review") {
+      return { ...r, label: "Live Review" };
+    }
+    return r;
+  });
+}
+
+export function isRouteAllowedForRole(
+  routeId: WorkspaceRouteId,
+  role: WorkspaceRole | null | undefined
+): boolean {
+  if (!role) return false;
+  return (ROLE_ALLOWED_ROUTES[role] ?? []).includes(routeId);
+}
 
 const ROUTE_BY_ID: Record<WorkspaceRouteId, WorkspaceRouteMeta> =
   WORKSPACE_ROUTES.reduce(
@@ -80,7 +175,7 @@ const ROUTE_BY_ID: Record<WorkspaceRouteId, WorkspaceRouteMeta> =
   );
 
 export function getRouteMeta(routeId: WorkspaceRouteId): WorkspaceRouteMeta {
-  return ROUTE_BY_ID[routeId] ?? ROUTE_BY_ID.proposals;
+  return ROUTE_BY_ID[routeId] ?? ROUTE_BY_ID.home;
 }
 
 export function routeToHash(routeId: AppRouteId): string {
@@ -88,6 +183,7 @@ export function routeToHash(routeId: AppRouteId): string {
     routeId === "sign-in" ||
     routeId === "sign-up" ||
     routeId === "reset-password" ||
+    routeId === "first-login-password" ||
     routeId === "workspaces"
   ) {
     return `#/${routeId}`;
@@ -99,7 +195,8 @@ export function isAuthRoute(routeId: AppRouteId): routeId is AuthRouteId {
   return (
     routeId === "sign-in" ||
     routeId === "sign-up" ||
-    routeId === "reset-password"
+    routeId === "reset-password" ||
+    routeId === "first-login-password"
   );
 }
 
@@ -116,11 +213,12 @@ export function parseHashRoute(hash: string): {
     normalized === "sign-in" ||
     normalized === "sign-up" ||
     normalized === "reset-password" ||
+    normalized === "first-login-password" ||
     normalized === "workspaces"
   ) {
     return { route: normalized, query };
   }
 
   const match = WORKSPACE_ROUTES.find((route) => route.id === normalized);
-  return { route: match ? match.id : "proposals", query };
+  return { route: match ? match.id : "home", query };
 }

@@ -37,6 +37,10 @@ export interface ProposalSummary {
   id: string;
   tenant_id: string;
   uploaded_by: string;
+  uploaded_by_name?: string | null;
+  team_id?: string | null;
+  team_name?: string | null;
+  supervisor_name?: string | null;
   original_filename: string;
   content_type: string;
   file_size_bytes: number;

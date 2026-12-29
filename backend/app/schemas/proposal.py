@@ -25,6 +25,10 @@ class ProposalSummaryResponse(BaseModel):
     id: str
     tenant_id: str
     uploaded_by: str
+    uploaded_by_name: str | None = None
+    team_id: str | None = None
+    team_name: str | None = None
+    supervisor_name: str | None = None
     original_filename: str
     content_type: str
     file_size_bytes: int

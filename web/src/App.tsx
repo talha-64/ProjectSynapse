@@ -1,25 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, Lock } from "lucide-react";
 import { getProposal, ingestProposal, listProposals } from "./api/proposals";
+import { getMyTeamOverview } from "./api/teams";
 import { ProposalDNAViewer } from "./components/ProposalDNAViewer";
 import { ProposalListSidebar } from "./components/ProposalListSidebar";
-import { ProposalUploadZone } from "./components/ProposalUploadZone";
+import {
+  ProposalUploadZone,
+  type UploadGateState,
+} from "./components/ProposalUploadZone";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { WorkspaceUtilityBar } from "./components/WorkspaceUtilityBar";
+import { FirstLoginPasswordView } from "./components/auth/FirstLoginPasswordView";
 import { ResetPasswordView } from "./components/auth/ResetPasswordView";
 import { SignInView } from "./components/auth/SignInView";
 import { SignUpView } from "./components/auth/SignUpView";
 import { WorkspaceSelectorView } from "./components/auth/WorkspaceSelectorView";
 import { AuditBenchmarksView } from "./components/views/AuditBenchmarksView";
+import { GovernanceView } from "./components/views/GovernanceView";
+import { HomeView } from "./components/views/HomeView";
 import { KnowledgeGraphView } from "./components/views/KnowledgeGraphView";
 import { LiveReviewView } from "./components/views/LiveReviewView";
 import { NoveltySimilarityView } from "./components/views/NoveltySimilarityView";
 import { PitchClearanceView } from "./components/views/PitchClearanceView";
+import { Restricted403View } from "./components/views/Restricted403View";
 import { SettingsView } from "./components/views/SettingsView";
+import { StaffProvisioningView } from "./components/views/StaffProvisioningView";
 import { useAuth } from "./context/AuthContext";
-import { canSubmitProposals, formatRoleLabel } from "./types/auth";
+import {
+  canSubmitProposals,
+  formatRoleLabel,
+  type MyTeamOverview,
+} from "./types/auth";
 import {
   isAuthRoute,
+  isRouteAllowedForRole,
   parseHashRoute,
   routeToHash,
   type AppRouteId,
@@ -32,6 +46,7 @@ export function App() {
     user,
     activeWorkspace,
     activeRole,
+    isConvener,
     isAuthenticated,
     isBootstrapping,
     logout,
@@ -41,11 +56,12 @@ export function App() {
   const [parsedRoute, setParsedRoute] = useState(() =>
     typeof window !== "undefined"
       ? parseHashRoute(window.location.hash)
-      : { route: "proposals" as AppRouteId, query: new URLSearchParams() }
+      : { route: "home" as AppRouteId, query: new URLSearchParams() }
   );
   const [proposals, setProposals] = useState<ProposalSummary[]>([]);
   const [selectedProposal, setSelectedProposal] =
     useState<ProposalDetail | null>(null);
+  const [teamOverview, setTeamOverview] = useState<MyTeamOverview | null>(null);
   const [isLoadingList, setIsLoadingList] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -94,12 +110,16 @@ export function App() {
   }, []);
 
   const refreshList = useCallback(async () => {
-    if (!isAuthenticated || !activeWorkspace) return;
+    if (!isAuthenticated || !activeWorkspace || user?.must_change_password) return;
     setIsLoadingList(true);
     setErrorMessage(null);
     try {
       const response = await listProposals();
       setProposals(response.items);
+      setSelectedProposal((prev) => {
+        if (!prev) return null;
+        return response.items.some((item) => item.id === prev.id) ? prev : null;
+      });
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load proposals."
@@ -107,17 +127,47 @@ export function App() {
     } finally {
       setIsLoadingList(false);
     }
-  }, [isAuthenticated, activeWorkspace]);
+  }, [isAuthenticated, activeWorkspace, user?.must_change_password]);
+
+  const refreshTeam = useCallback(async () => {
+    if (
+      !isAuthenticated ||
+      !activeWorkspace ||
+      user?.must_change_password ||
+      activeRole !== "student_submitter"
+    ) {
+      setTeamOverview(null);
+      return;
+    }
+    try {
+      const overview = await getMyTeamOverview();
+      setTeamOverview(overview);
+    } catch {
+      setTeamOverview(null);
+    }
+  }, [isAuthenticated, activeWorkspace, user?.must_change_password, activeRole]);
+
+  const handleRefreshTeamAndProposals = useCallback(async () => {
+    await Promise.all([refreshTeam(), refreshList()]);
+  }, [refreshTeam, refreshList]);
 
   useEffect(() => {
-    if (!isAuthenticated || !activeWorkspace) {
+    if (!isAuthenticated || !activeWorkspace || user?.must_change_password) {
       setProposals([]);
       setSelectedProposal(null);
+      setTeamOverview(null);
       return;
     }
     setSelectedProposal(null);
     void refreshList();
-  }, [isAuthenticated, activeWorkspace?.id, refreshList]);
+    void refreshTeam();
+  }, [
+    isAuthenticated,
+    activeWorkspace?.id,
+    user?.must_change_password,
+    refreshList,
+    refreshTeam,
+  ]);
 
   const handleSelect = async (proposalId: string) => {
     setErrorMessage(null);
@@ -197,14 +247,23 @@ export function App() {
     return <SignInView onNavigate={navigateHash} />;
   }
 
-  // Authenticated users visiting public auth routes redirect into workspace
+  // Hard First-Login Password Change gate (Figma 105:1539)
+  if (user?.must_change_password) {
+    return <FirstLoginPasswordView onComplete={navigateHash} />;
+  }
+
   const effectiveRoute: AppRouteId = isAuthRoute(parsedRoute.route)
     ? activeWorkspace
-      ? "proposals"
+      ? "home"
       : "workspaces"
     : !activeWorkspace
       ? "workspaces"
       : parsedRoute.route;
+
+  const isForbiddenRoute =
+    effectiveRoute !== "workspaces" &&
+    !isAuthRoute(effectiveRoute) &&
+    !isRouteAllowedForRole(effectiveRoute as WorkspaceRouteId, activeRole);
 
   const activeProposalLabel =
     selectedProposal?.dna?.title ||
@@ -221,8 +280,24 @@ export function App() {
 
   const activeUserLabel = user?.full_name ?? "Workspace Member";
   const activeRoleLabel = formatRoleLabel(activeRole);
-  const allowUpload = canSubmitProposals(activeRole);
+  const roleAllowsUpload = canSubmitProposals(activeRole);
   const maxUploadSizeMb = activeWorkspace?.max_upload_size_mb ?? 50;
+
+  // Hard Supervisor Upload Gate state for students (Figma 106:1537)
+  const studentUploadGate: UploadGateState | null =
+    activeRole === "student_submitter"
+      ? {
+          isLocked: !teamOverview?.team?.upload_unlocked,
+          teamCreated: Boolean(teamOverview?.team),
+          supervisorAssigned: Boolean(teamOverview?.team?.supervisor_user_id),
+          cohortLabel: teamOverview?.team?.cohort,
+          statusLabel: teamOverview?.team
+            ? teamOverview.team.status.replace("_", " ")
+            : "No team yet",
+        }
+      : null;
+
+  const canUploadNow = roleAllowsUpload && !studentUploadGate?.isLocked;
 
   return (
     <div className="flex h-screen h-[100dvh] w-full flex-col overflow-hidden bg-white text-[#111827] lg:flex-row">
@@ -231,6 +306,7 @@ export function App() {
         onOpenWorkspaceSelector={() => navigateHash("#/workspaces")}
         activeUserLabel={activeUserLabel}
         activeRoleLabel={activeRoleLabel}
+        activeRole={activeRole}
         onSignOut={handleSignOut}
         activeRoute={effectiveRoute}
         onSelectRoute={handleSelectRoute}
@@ -245,7 +321,7 @@ export function App() {
           activeProposalLabel={activeProposalLabel}
           activeUserLabel={activeUserLabel}
           canExportDna={Boolean(selectedProposal?.dna)}
-          canSubmitProposals={allowUpload}
+          canSubmitProposals={canUploadNow}
           isUploading={isUploading}
           onExportDna={handleExportDna}
           onTriggerUpload={() => uploadTriggerRef.current?.()}
@@ -256,8 +332,7 @@ export function App() {
           menuButtonRef={menuButtonRef}
         />
 
-        {/* Mobile Pane Switcher (< lg) — Proposals route only */}
-        {effectiveRoute === "proposals" && (
+        {!isForbiddenRoute && effectiveRoute === "proposals" && (
           <div
             role="tablist"
             aria-label="Workspace views"
@@ -311,11 +386,32 @@ export function App() {
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           {effectiveRoute === "workspaces" && (
             <WorkspaceSelectorView
-              onWorkspaceEntered={() => navigateHash("#/proposals")}
+              onWorkspaceEntered={() => navigateHash("#/home")}
             />
           )}
 
-          {effectiveRoute === "proposals" && (
+          {isForbiddenRoute && (
+            <Restricted403View
+              attemptedHash={routeToHash(effectiveRoute)}
+              activeRole={activeRole}
+              onBackToHome={() => handleSelectRoute("home")}
+              onViewPermissions={() => handleSelectRoute("settings")}
+            />
+          )}
+
+          {!isForbiddenRoute && effectiveRoute === "home" && (
+            <HomeView
+              workspaceName={activeWorkspace?.name ?? "Workspace"}
+              activeRole={activeRole}
+              isConvener={isConvener}
+              proposals={proposals}
+              teamOverview={teamOverview}
+              onRefreshTeam={handleRefreshTeamAndProposals}
+              onNavigateRoute={handleSelectRoute}
+            />
+          )}
+
+          {!isForbiddenRoute && effectiveRoute === "proposals" && (
             <>
               <div
                 className={`${
@@ -323,12 +419,13 @@ export function App() {
                 } min-h-0 w-full flex-1 flex-col gap-[20px] overflow-hidden bg-white px-[20px] pb-[16px] pt-[20px] lg:w-[408px] lg:flex-none lg:shrink-0 lg:border-r lg:border-[#e5e7eb] lg:px-[24px] lg:pt-[24px]`}
               >
                 <div className="shrink-0">
-                  {allowUpload ? (
+                  {roleAllowsUpload ? (
                     <ProposalUploadZone
                       isUploading={isUploading}
                       onUpload={handleUpload}
                       latestFile={latestFile}
                       maxSizeMb={maxUploadSizeMb}
+                      uploadGate={studentUploadGate}
                       registerTrigger={registerUploadTrigger}
                     />
                   ) : (
@@ -344,7 +441,7 @@ export function App() {
                           {activeRoleLabel}
                         </strong>
                         . Proposal submission is restricted to Student Submitter
-                        and Tenant Admin roles.
+                        (with assigned supervisor) and Tenant Admin roles.
                       </span>
                     </div>
                   )}
@@ -372,33 +469,49 @@ export function App() {
             </>
           )}
 
-          {effectiveRoute === "novelty" && (
+          {!isForbiddenRoute && effectiveRoute === "novelty" && (
             <NoveltySimilarityView
               selectedProposal={selectedProposal}
+              proposals={proposals}
               defaultThresholdPct={
                 activeWorkspace?.min_similarity_score_pct ?? 15
               }
+              onSelectProposal={(id) => void handleSelect(id)}
+              onNavigate={navigateHash}
             />
           )}
 
-          {effectiveRoute === "knowledge-graph" && <KnowledgeGraphView />}
+          {!isForbiddenRoute && effectiveRoute === "knowledge-graph" && (
+            <KnowledgeGraphView />
+          )}
 
-          {effectiveRoute === "clearance" && (
+          {!isForbiddenRoute && effectiveRoute === "clearance" && (
             <PitchClearanceView selectedProposal={selectedProposal} />
           )}
 
-          {effectiveRoute === "live-review" && (
-            <LiveReviewView selectedProposal={selectedProposal} />
+          {!isForbiddenRoute && effectiveRoute === "live-review" && (
+            <LiveReviewView
+              selectedProposal={selectedProposal}
+              onCalibrationApplied={() => void refreshList()}
+            />
           )}
 
-          {effectiveRoute === "audit" && (
+          {!isForbiddenRoute && effectiveRoute === "audit" && (
             <AuditBenchmarksView
               tenantId={activeWorkspace?.slug ?? "default-university"}
               proposals={proposals}
             />
           )}
 
-          {effectiveRoute === "settings" && (
+          {!isForbiddenRoute && effectiveRoute === "governance" && (
+            <GovernanceView />
+          )}
+
+          {!isForbiddenRoute && effectiveRoute === "staff-provisioning" && (
+            <StaffProvisioningView />
+          )}
+
+          {!isForbiddenRoute && effectiveRoute === "settings" && (
             <SettingsView onSettingsSaved={updateActiveWorkspaceSettings} />
           )}
         </main>

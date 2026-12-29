@@ -9,6 +9,7 @@ from app.core.rate_limit import rate_limit_auth
 from app.db.session import get_db
 from app.schemas.auth import (
     AuthTokenResponse,
+    FirstLoginPasswordChangeRequest,
     LoginRequest,
     LogoutRequest,
     MeResponse,
@@ -37,7 +38,7 @@ def register(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokenResponse:
-    """Register a new user account (student_submitter, supervisor, or faculty_evaluator)."""
+    """Public student-only registration (Figma 19:7)."""
     try:
         return AuthService.register(db, payload=payload, settings=settings)
     except AuthError as exc:
@@ -57,6 +58,26 @@ def login(
     """Authenticate with email and password; resolves authoritative workspace roles server-side."""
     try:
         return AuthService.login(db, payload=payload, settings=settings)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post(
+    "/first-login-password",
+    response_model=AuthTokenResponse,
+    dependencies=[Depends(rate_limit_auth)],
+)
+def first_login_password_change(
+    payload: FirstLoginPasswordChangeRequest,
+    identity: AuthIdentity = Depends(get_auth_identity),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuthTokenResponse:
+    """Complete forced first-login password change for provisioned staff (Figma 105:1539)."""
+    try:
+        return AuthService.change_first_login_password(
+            db, user=identity.user, payload=payload, settings=settings
+        )
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -150,4 +171,5 @@ def get_me(
         workspaces=workspaces,
         active_workspace=active_ws,
         active_role=active_ws.role if active_ws else None,
+        is_convener=active_ws.is_convener if active_ws else False,
     )

@@ -62,7 +62,7 @@ def get_current_workspace(
 ) -> WorkspaceSummaryLite:
     """Return active workspace metadata and caller's assigned role."""
     rbac = WorkspaceService.build_rbac_response(
-        db, workspace=ctx.workspace, role=ctx.role
+        db, workspace=ctx.workspace, role=ctx.role, is_convener=ctx.is_convener
     )
     return rbac.workspace
 
@@ -72,9 +72,9 @@ def get_current_workspace_rbac(
     ctx: WorkspaceContext = Depends(get_current_workspace_context),
     db: Session = Depends(get_db),
 ) -> WorkspaceRBACResponse:
-    """Return canonical role permissions matrix and tenant configuration."""
+    """Return canonical 7-row role permissions matrix and tenant configuration."""
     return WorkspaceService.build_rbac_response(
-        db, workspace=ctx.workspace, role=ctx.role
+        db, workspace=ctx.workspace, role=ctx.role, is_convener=ctx.is_convener
     )
 
 

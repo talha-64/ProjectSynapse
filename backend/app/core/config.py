@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str | None = None
     LLM_TIMEOUT_SECONDS: float = 60.0
 
+    # Embeddings & Multi-Factor Similarity (Feature Slice 2)
+    EMBEDDING_PROVIDER: Literal["local", "openai_compatible"] = "local"
+    EMBEDDING_MODEL: str = "synapse-local-hash-v1"
+    EMBEDDING_DIMENSION: int = Field(default=384, ge=64, le=3072)
+    SIMILARITY_TOP_K: int = Field(default=20, ge=1, le=100)
+
     # Auth & Security Gateway
     JWT_SECRET_KEY: str = "dev-insecure-change-me-in-production-min-32-bytes"
     JWT_ALGORITHM: str = "HS256"

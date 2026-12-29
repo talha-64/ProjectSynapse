@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { apiFetch, configureApiTokenStore } from "../api/client";
@@ -7,6 +7,7 @@ import { AuthProvider } from "../context/AuthContext";
 vi.mock("../api/auth", () => ({
   loginAccount: vi.fn(),
   registerAccount: vi.fn(),
+  changeFirstLoginPassword: vi.fn(),
   logoutAccount: vi.fn(),
   fetchMe: vi.fn(),
   requestPasswordReset: vi.fn(),
@@ -20,30 +21,32 @@ import {
   requestPasswordReset,
 } from "../api/auth";
 
-describe("AuthFlows (Sign In, Sign Up, Reset Password & 401 refresh)", () => {
+describe("AuthFlows (Sign In, Student-Only Sign Up, First-Login Gate, Reset & 401 refresh)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
     window.location.hash = "#/sign-in";
   });
 
-  it("renders Sign In without self-selected Role picker and authenticates via email + password", async () => {
+  it("renders Sign In with automatic role helper copy and routes must_change_password users to First-Login gate", async () => {
     vi.mocked(loginAccount).mockResolvedValueOnce({
       access_token: "acc-1",
       refresh_token: "ref-1",
       token_type: "bearer",
       expires_in: 900,
       user: {
-        id: "u-1",
-        email: "talha@student.edu",
-        full_name: "Muhammad Talha",
-        registration_id: "FYPCS-F26-RG278",
+        id: "u-staff",
+        email: "asima@example.edu",
+        full_name: "Ma'am Asima Afzal",
+        registration_id: null,
         is_active: true,
-        created_at: "2026-12-20T00:00:00Z",
+        must_change_password: true,
+        created_at: "2026-12-28T00:00:00Z",
       },
       workspaces: [],
       active_workspace: null,
       active_role: null,
+      is_convener: false,
     });
 
     render(
@@ -53,25 +56,30 @@ describe("AuthFlows (Sign In, Sign Up, Reset Password & 401 refresh)", () => {
     );
 
     expect(screen.getByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Role and workspace scope are assigned automatically after sign-in."
+      )
+    ).toBeInTheDocument();
     expect(screen.queryByText("Role / Mode")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Email"), {
-      target: { value: "talha@student.edu" },
+      target: { value: "asima@example.edu" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
-      target: { value: "a-very-strong-passphrase-2026" },
+      target: { value: "Syn-Temporary12345" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
 
-    await waitFor(() => {
-      expect(loginAccount).toHaveBeenCalledWith({
-        email: "talha@student.edu",
-        password: "a-very-strong-passphrase-2026",
-      });
-    });
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "First-Login Password Change",
+      })
+    ).toBeInTheDocument();
   });
 
-  it("validates 12-char password on Sign Up and allows student/supervisor/evaluator roles only", async () => {
+  it("renders Student-Only Sign Up without role toggle or Registration ID field and validates 12-char password", async () => {
     window.location.hash = "#/sign-up";
     render(
       <AuthProvider>
@@ -79,15 +87,21 @@ describe("AuthFlows (Sign In, Sign Up, Reset Password & 401 refresh)", () => {
       </AuthProvider>
     );
 
-    expect(screen.getByRole("radio", { name: "Student Submitter" })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Supervisor" })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Faculty Evaluator" })).toBeInTheDocument();
-    expect(screen.queryByRole("radio", { name: "Tenant Admin" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Register as a student submitter with your university email.")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Official Registration IDs are assigned by the FYP Convener or Tenant Admin."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Registration ID")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Full name"), {
       target: { value: "Muhammad Talha" },
     });
-    fireEvent.change(screen.getByLabelText("Email"), {
+    fireEvent.change(screen.getByLabelText("University email"), {
       target: { value: "talha@student.edu" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
@@ -122,7 +136,6 @@ describe("AuthFlows (Sign In, Sign Up, Reset Password & 401 refresh)", () => {
       await screen.findByText("Reset link sent — check your inbox and spam folder")
     ).toBeInTheDocument();
 
-    // Token-confirm state
     vi.mocked(confirmPasswordReset).mockResolvedValueOnce({
       message: "Password updated.",
     });
@@ -160,11 +173,13 @@ describe("AuthFlows (Sign In, Sign Up, Reset Password & 401 refresh)", () => {
               full_name: "A",
               registration_id: null,
               is_active: true,
-              created_at: "2026-12-20T00:00:00Z",
+              must_change_password: false,
+              created_at: "2026-12-28T00:00:00Z",
             },
             workspaces: [],
             active_workspace: null,
             active_role: null,
+            is_convener: false,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )

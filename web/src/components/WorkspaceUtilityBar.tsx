@@ -48,7 +48,8 @@ export function WorkspaceUtilityBar({
     !isWorkspaces &&
     activeRoute !== "sign-in" &&
     activeRoute !== "sign-up" &&
-    activeRoute !== "reset-password"
+    activeRoute !== "reset-password" &&
+    activeRoute !== "first-login-password"
       ? getRouteMeta(activeRoute as WorkspaceRouteId)
       : null;
 

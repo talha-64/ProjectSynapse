@@ -28,8 +28,10 @@ export function SignInView({ onNavigate }: SignInViewProps) {
     setIsSubmitting(true);
     try {
       const res = await login({ email: trimmedEmail, password });
-      if (res.active_workspace) {
-        onNavigate("#/proposals");
+      if (res.user.must_change_password) {
+        onNavigate("#/first-login-password");
+      } else if (res.active_workspace) {
+        onNavigate("#/home");
       } else {
         onNavigate("#/workspaces");
       }
@@ -129,6 +131,10 @@ export function SignInView({ onNavigate }: SignInViewProps) {
               </button>
             </div>
           </div>
+
+          <p className="text-[11px] font-normal leading-[16px] text-[#4b5563]">
+            Role and workspace scope are assigned automatically after sign-in.
+          </p>
         </div>
 
         <button

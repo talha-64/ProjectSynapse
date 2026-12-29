@@ -21,6 +21,7 @@ function DrawerHarness() {
         onOpenWorkspaceSelector={() => setSwitched(true)}
         activeUserLabel="Muhammad Talha"
         activeRoleLabel="Student Submitter"
+        activeRole="student_submitter"
         onSignOut={vi.fn()}
         activeRoute="proposals"
         onSelectRoute={vi.fn()}

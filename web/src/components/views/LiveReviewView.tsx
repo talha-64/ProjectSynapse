@@ -1,44 +1,53 @@
-import { useState } from "react";
 import infoTealIcon from "../../assets/figma/info-teal.svg";
+import { useAuth } from "../../context/AuthContext";
 import type { ProposalDetail } from "../../types/proposal";
+import { CalibrationPanel } from "../CalibrationPanel";
 
 interface FeedbackFixture {
   id: string;
+  pair: string;
+  versus: string;
+  decision: "Evolved Lineage" | "Distinct" | "Duplicate Overlap";
+  note: string;
   evaluator: string;
-  action: string;
-  delta: string;
-  timestamp: string;
+  date: string;
 }
 
-const FEEDBACK_LOG: FeedbackFixture[] = [
+const RECENT_DECISIONS: FeedbackFixture[] = [
   {
     id: "fb-1",
-    evaluator: "Dr. Tariq Mahmood",
-    action: "Confirmed conceptual overlap on semantic retrieval module",
-    delta: "+0.05 Semantic weight",
-    timestamp: "16 Dec 2026 · 14:20",
+    pair: "Project Synapse",
+    versus: "vs. Smart Thesis Repository",
+    decision: "Evolved Lineage",
+    note: "Adds section-level Proposal DNA extraction and calibrated multi-factor scoring beyond the archive.",
+    evaluator: "Touseef Javaid",
+    date: "17 Dec 2026",
   },
   {
     id: "fb-2",
-    evaluator: "Ma'am Asima Afzal",
-    action: "Dismissed false-positive Jaccard match on common React template",
-    delta: "-0.03 Jaccard weight",
-    timestamp: "15 Dec 2026 · 11:05",
+    pair: "GridSight",
+    versus: "vs. Campus Energy Monitor",
+    decision: "Distinct",
+    note: "Forecasts lab demand rather than reporting static meter readings.",
+    evaluator: "Touseef Javaid",
+    date: "16 Dec 2026",
   },
 ];
 
 interface LiveReviewViewProps {
   selectedProposal: ProposalDetail | null;
+  onCalibrationApplied?: () => void;
 }
 
-export function LiveReviewView({ selectedProposal }: LiveReviewViewProps) {
-  const [noveltyWeight, setNoveltyWeight] = useState(35);
-  const [feasibilityWeight, setFeasibilityWeight] = useState(25);
-  const [architectureWeight, setArchitectureWeight] = useState(25);
-  const [domainWeight, setDomainWeight] = useState(15);
+export function LiveReviewView({
+  selectedProposal,
+  onCalibrationApplied,
+}: LiveReviewViewProps) {
+  const { activeWorkspace } = useAuth();
+  const canEditCalibration =
+    activeWorkspace?.role === "faculty_evaluator" ||
+    activeWorkspace?.role === "tenant_admin";
 
-  const totalWeight =
-    noveltyWeight + feasibilityWeight + architectureWeight + domainWeight;
   const focusTitle =
     selectedProposal?.dna?.title ||
     selectedProposal?.original_filename ||
@@ -53,162 +62,110 @@ export function LiveReviewView({ selectedProposal }: LiveReviewViewProps) {
   return (
     <section
       aria-label="Live Review & Calibration"
-      className="flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain bg-white px-[20px] py-[20px] lg:px-[32px] lg:py-[24px]"
+      className="flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain bg-[#fafafa] px-[20px] py-[20px] lg:px-[32px] lg:py-[24px]"
     >
-      <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-[20px]">
-        <div className="flex flex-col gap-[6px]">
-          <p className="text-[12px] font-semibold leading-[20px] text-[#0f766e]">
-            Active Learning &amp; Defense Assistant
+      <div className="mx-auto flex w-full max-w-[1140px] flex-col gap-[20px]">
+        <div className="flex flex-col gap-[4px]">
+          <p className="text-[12px] font-semibold leading-[18px] text-[#0f766e]">
+            Similarity Calibration &amp; Defense Assistant
           </p>
           <h1 className="text-[24px] font-semibold leading-[32px] tracking-[-0.024em] text-[#111827] lg:text-[28px]">
             Live Review &amp; Calibration
           </h1>
           <p className="text-[13px] text-[#4b5563]">
-            Calibrate evaluator rubric weights, inspect active-learning human
-            overrides, and preview AI defense questions.
+            Calibrate workspace 5-factor similarity weights (live PostgreSQL
+            replay) and preview Slice 5 AI defense questions.
           </p>
         </div>
 
-        <div className="flex items-start gap-[10px] rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[12px] py-[10px] text-[12px] leading-[18px] text-[#0f766e]">
-          <img
-            src={infoTealIcon}
-            alt=""
-            aria-hidden="true"
-            className="mt-[1px] h-[15px] w-[15px] shrink-0"
-          />
-          <span>
-            <strong className="font-semibold">
-              Slice 5 Preview · Pending Backend Wiring:
-            </strong>{" "}
-            Rubric sliders, feedback audit entries, and AI defense prompts use
-            local fixtures until Feature Slice 5 WebSocket &amp; active-learning
-            endpoints are wired.
-          </span>
-        </div>
-
-        {/* Evaluator Rubric Weights */}
-        <div className="rounded-[8px] border border-[#e5e7eb] bg-white p-[16px]">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[14px] font-semibold text-[#111827]">
-              Evaluator Rubric Weights
-            </h2>
-            <span
-              className={`rounded-[4px] px-[8px] py-[2px] text-[11px] font-semibold ${
-                totalWeight === 100
-                  ? "bg-[#ecfdf5] text-[#065f46]"
-                  : "bg-[#fffbeb] text-[#92400e]"
-              }`}
-            >
-              Total: {totalWeight}%
-            </span>
+        <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-12">
+          {/* Left Column: Calibration Panel (Live Slice 2) */}
+          <div className="lg:col-span-7">
+            <CalibrationPanel
+              canEdit={canEditCalibration}
+              onApplied={() => onCalibrationApplied?.()}
+            />
           </div>
 
-          <div className="mt-3 grid grid-cols-1 gap-[16px] sm:grid-cols-2 lg:grid-cols-4">
-            <label className="flex flex-col gap-1 text-[12px] text-[#4b5563]">
-              <span className="font-medium text-[#111827]">
-                Novelty: {noveltyWeight}%
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={60}
-                value={noveltyWeight}
-                onChange={(e) => setNoveltyWeight(Number(e.target.value))}
-                className="accent-[#0f766e]"
+          {/* Right Column: Recent Decisions & Slice 5 Q&A Preview */}
+          <div className="flex flex-col gap-[16px] lg:col-span-5">
+            <div className="flex items-start gap-[10px] rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[12px] py-[10px] text-[12px] leading-[18px] text-[#0f766e]">
+              <img
+                src={infoTealIcon}
+                alt=""
+                aria-hidden="true"
+                className="mt-[1px] h-[15px] w-[15px] shrink-0"
               />
-            </label>
-            <label className="flex flex-col gap-1 text-[12px] text-[#4b5563]">
-              <span className="font-medium text-[#111827]">
-                Feasibility: {feasibilityWeight}%
+              <span>
+                <strong className="font-semibold">
+                  Calibration is Live (Slice 2); Defense Q&amp;A is Slice 5
+                  Preview:
+                </strong>{" "}
+                Weight drafts, validation, and workspace replay persist to
+                PostgreSQL. Live WebSocket Q&amp;A prompts remain local previews
+                until Feature Slice 5.
               </span>
-              <input
-                type="range"
-                min={0}
-                max={60}
-                value={feasibilityWeight}
-                onChange={(e) => setFeasibilityWeight(Number(e.target.value))}
-                className="accent-[#0f766e]"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-[12px] text-[#4b5563]">
-              <span className="font-medium text-[#111827]">
-                Architecture: {architectureWeight}%
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={60}
-                value={architectureWeight}
-                onChange={(e) => setArchitectureWeight(Number(e.target.value))}
-                className="accent-[#0f766e]"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-[12px] text-[#4b5563]">
-              <span className="font-medium text-[#111827]">
-                Domain Impact: {domainWeight}%
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={60}
-                value={domainWeight}
-                onChange={(e) => setDomainWeight(Number(e.target.value))}
-                className="accent-[#0f766e]"
-              />
-            </label>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
-          {/* Active-Learning Feedback Log */}
-          <div className="overflow-hidden rounded-[8px] border border-[#e5e7eb] bg-white">
-            <div className="border-b border-[#e5e7eb] px-[16px] py-[12px]">
-              <h2 className="text-[14px] font-semibold text-[#111827]">
-                Active-Learning Feedback Log
-              </h2>
             </div>
-            <ul className="divide-y divide-[#e5e7eb]">
-              {FEEDBACK_LOG.map((entry) => (
-                <li key={entry.id} className="px-[16px] py-[12px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold text-[#111827]">
-                      {entry.evaluator}
-                    </span>
-                    <span className="rounded-[4px] bg-[#fafafa] px-[6px] py-[2px] text-[11px] font-medium text-[#0f766e]">
-                      {entry.delta}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[12px] text-[#4b5563]">
-                    {entry.action}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#6b7280]">
-                    {entry.timestamp}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </div>
 
-          {/* Live Q&A Prompt Preview */}
-          <div className="overflow-hidden rounded-[8px] border border-[#e5e7eb] bg-white">
-            <div className="border-b border-[#e5e7eb] px-[16px] py-[12px]">
-              <h2 className="text-[14px] font-semibold text-[#111827]">
-                AI Live Defense Q&amp;A Preview
-              </h2>
+            <div className="overflow-hidden rounded-[8px] border border-[#e5e7eb] bg-white">
+              <div className="border-b border-[#e5e7eb] px-[16px] py-[12px]">
+                <h2 className="text-[14px] font-semibold text-[#111827]">
+                  Faculty Calibration Decisions
+                </h2>
+              </div>
+              <ul className="divide-y divide-[#e5e7eb]">
+                {RECENT_DECISIONS.map((entry) => (
+                  <li key={entry.id} className="px-[16px] py-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[13px] font-semibold text-[#111827]">
+                          {entry.pair}
+                        </p>
+                        <p className="text-[11px] text-[#4b5563]">
+                          {entry.versus}
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-[4px] px-[7px] py-[2px] text-[11px] font-medium ${
+                          entry.decision === "Evolved Lineage"
+                            ? "border border-[#99f6e4] bg-[#f0fdfa] text-[#0f766e]"
+                            : "bg-[#f3f4f6] text-[#4b5563]"
+                        }`}
+                      >
+                        {entry.decision}
+                      </span>
+                    </div>
+                    <p className="mt-[6px] text-[12px] text-[#111827]">
+                      {entry.note}
+                    </p>
+                    <p className="mt-[4px] text-[11px] text-[#4b5563]">
+                      {entry.evaluator} · {entry.date}
+                    </p>
+                  </li>
+                ))}
+              </ul>
             </div>
-            <ol className="divide-y divide-[#e5e7eb]">
-              {sampleQuestions.map((question, idx) => (
-                <li
-                  key={idx}
-                  className="flex items-start gap-[10px] px-[16px] py-[12px] text-[13px] leading-[18px] text-[#4b5563]"
-                >
-                  <span className="w-[18px] shrink-0 text-[12px] font-semibold text-[#111827]">
-                    {idx + 1}.
-                  </span>
-                  <span>{question}</span>
-                </li>
-              ))}
-            </ol>
+
+            <div className="overflow-hidden rounded-[8px] border border-[#e5e7eb] bg-white">
+              <div className="border-b border-[#e5e7eb] px-[16px] py-[12px]">
+                <h2 className="text-[14px] font-semibold text-[#111827]">
+                  AI Live Defense Q&amp;A Preview (Slice 5)
+                </h2>
+              </div>
+              <ol className="divide-y divide-[#e5e7eb]">
+                {sampleQuestions.map((question, idx) => (
+                  <li
+                    key={idx}
+                    className="flex items-start gap-[10px] px-[16px] py-[12px] text-[12px] leading-[18px] text-[#4b5563]"
+                  >
+                    <span className="w-[18px] shrink-0 font-semibold tabular-nums text-[#111827]">
+                      {idx + 1}.
+                    </span>
+                    <span>{question}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
           </div>
         </div>
       </div>

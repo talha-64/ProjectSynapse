@@ -8,10 +8,12 @@ import React, {
   useState,
 } from "react";
 import {
+  changeFirstLoginPassword,
   fetchMe,
   loginAccount,
   logoutAccount,
   registerAccount,
+  type FirstLoginPasswordPayload,
   type LoginPayload,
   type RegisterPayload,
 } from "../api/auth";
@@ -72,10 +74,14 @@ export interface AuthContextValue {
   workspaces: WorkspaceSummary[];
   activeWorkspace: WorkspaceSummary | null;
   activeRole: WorkspaceRole | null;
+  isConvener: boolean;
   isAuthenticated: boolean;
   isBootstrapping: boolean;
   login: (payload: LoginPayload) => Promise<AuthTokenResponse>;
   register: (payload: RegisterPayload) => Promise<AuthTokenResponse>;
+  completeFirstLoginPasswordChange: (
+    payload: FirstLoginPasswordPayload
+  ) => Promise<AuthTokenResponse>;
   logout: () => Promise<void>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
@@ -207,6 +213,15 @@ export function AuthProvider({ children, initialSession }: AuthProviderProps) {
     [applyTokenResponse]
   );
 
+  const completeFirstLoginPasswordChange = useCallback(
+    async (payload: FirstLoginPasswordPayload): Promise<AuthTokenResponse> => {
+      const res = await changeFirstLoginPassword(payload);
+      applyTokenResponse(res);
+      return res;
+    },
+    [applyTokenResponse]
+  );
+
   const logout = useCallback(async () => {
     const refresh = tokensRef.current?.refreshToken;
     clearSession();
@@ -264,10 +279,14 @@ export function AuthProvider({ children, initialSession }: AuthProviderProps) {
       workspaces,
       activeWorkspace,
       activeRole,
+      isConvener: Boolean(
+        activeRole === "faculty_evaluator" && activeWorkspace?.is_convener
+      ),
       isAuthenticated: Boolean(user),
       isBootstrapping,
       login,
       register,
+      completeFirstLoginPasswordChange,
       logout,
       selectWorkspace,
       refreshWorkspaces,
@@ -281,6 +300,7 @@ export function AuthProvider({ children, initialSession }: AuthProviderProps) {
       isBootstrapping,
       login,
       register,
+      completeFirstLoginPasswordChange,
       logout,
       selectWorkspace,
       refreshWorkspaces,

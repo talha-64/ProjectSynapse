@@ -42,6 +42,12 @@ class Proposal(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    team_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("teams.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)

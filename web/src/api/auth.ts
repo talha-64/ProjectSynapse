@@ -1,21 +1,20 @@
-import type {
-  AuthTokenResponse,
-  MeResponse,
-  SelfRegisterRole,
-} from "../types/auth";
+import type { AuthTokenResponse, MeResponse } from "../types/auth";
 import { ApiError, apiFetch, parseErrorMessage } from "./client";
 
 export interface RegisterPayload {
   full_name: string;
-  registration_id?: string | null;
   email: string;
   password: string;
-  role: SelfRegisterRole;
 }
 
 export interface LoginPayload {
   email: string;
   password: string;
+}
+
+export interface FirstLoginPasswordPayload {
+  current_password: string;
+  new_password: string;
 }
 
 export async function registerAccount(
@@ -39,6 +38,20 @@ export async function loginAccount(
   const response = await apiFetch("/api/v1/auth/login", {
     method: "POST",
     skipAuth: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response), response.status);
+  }
+  return (await response.json()) as AuthTokenResponse;
+}
+
+export async function changeFirstLoginPassword(
+  payload: FirstLoginPasswordPayload
+): Promise<AuthTokenResponse> {
+  const response = await apiFetch("/api/v1/auth/first-login-password", {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });

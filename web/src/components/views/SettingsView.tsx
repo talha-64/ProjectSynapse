@@ -193,8 +193,21 @@ export function SettingsView({ onSettingsSaved }: SettingsViewProps) {
           <Check strokeWidth={2} className="h-[13px] w-[13px] text-[#065f46]" />
           <span>Allowed within tenant</span>
           <span aria-hidden="true">·</span>
-          <span>— Not allowed</span>
+          <span>— Unchecked: not allowed</span>
         </div>
+
+        {(rbac?.scope_rules ?? []).length > 0 && (
+          <div className="mt-[8px] rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[14px]">
+            <h2 className="text-[12px] font-semibold text-[#111827]">
+              Scope and capability rules
+            </h2>
+            <ul className="mt-[6px] list-disc space-y-[4px] pl-[16px] text-[11px] leading-[16px] text-[#4b5563]">
+              {(rbac?.scope_rules ?? []).map((rule, idx) => (
+                <li key={idx}>{rule}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       {/* Right Pane: Tenant Configuration (Figma 21:164 — 496px on desktop) */}
@@ -307,6 +320,19 @@ export function SettingsView({ onSettingsSaved }: SettingsViewProps) {
               />
               <span className="text-[11px] font-medium text-[#4b5563]">%</span>
             </div>
+          </div>
+          <div className="flex items-center justify-between gap-[12px]">
+            <div className="flex flex-col gap-[2px]">
+              <span className="text-[12px] font-semibold leading-[16px] text-[#111827]">
+                Team size bounds
+              </span>
+              <span className="text-[11px] font-normal leading-[16px] text-[#4b5563]">
+                min_team_size – max_team_size per team
+              </span>
+            </div>
+            <span className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] px-[10px] py-[6px] tabular-nums text-[12px] font-medium text-[#111827]">
+              {rbac?.settings.min_team_size ?? 2} – {rbac?.settings.max_team_size ?? 4}
+            </span>
           </div>
         </div>
 

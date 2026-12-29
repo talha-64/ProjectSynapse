@@ -240,6 +240,29 @@ export function ProposalDNAViewer({
               {dna?.title || proposal.original_filename}
             </h1>
 
+            {(proposal.uploaded_by_name ||
+              proposal.team_name ||
+              proposal.supervisor_name) && (
+              <p
+                data-testid="dna-shared-attribution"
+                className="text-[12px] font-medium leading-[18px] text-[#0f766e]"
+              >
+                {[
+                  proposal.uploaded_by_name
+                    ? `Uploaded by ${proposal.uploaded_by_name}`
+                    : null,
+                  proposal.team_name,
+                  proposal.supervisor_name
+                    ? `Supervisor: ${proposal.supervisor_name}`
+                    : proposal.team_name
+                      ? "Supervisor: Not assigned"
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
+
             <p className="text-[13px] font-normal leading-[18px] text-[#4b5563]">
               {dna?.domain ? (
                 <>

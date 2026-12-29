@@ -19,6 +19,13 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
 from app.models.auth import User, Workspace, WorkspaceMembership, WorkspaceRole
+from app.models.team import (
+    Team,
+    TeamInviteStatus,
+    TeamMember,
+    TeamMemberRole,
+    TeamStatus,
+)
 from app.services.dna_extractor import MockDNAExtractor
 from app.services.storage import InMemoryStorageService
 
@@ -279,6 +286,8 @@ def create_authenticated_headers(
     full_name: str,
     workspace_slug: str,
     role: WorkspaceRole = WorkspaceRole.STUDENT_SUBMITTER,
+    is_convener: bool = False,
+    must_change_password: bool = False,
     max_upload_size_mb: int = 50,
 ) -> tuple[dict[str, str], User, Workspace]:
     """Seed a User + Workspace + WorkspaceMembership and return Bearer auth headers."""
@@ -290,6 +299,8 @@ def create_authenticated_headers(
             description="Test tenant workspace",
             max_upload_size_mb=max_upload_size_mb,
             min_similarity_score_pct=15,
+            min_team_size=2,
+            max_team_size=4,
         )
         db.add(workspace)
         db.flush()
@@ -301,6 +312,7 @@ def create_authenticated_headers(
             full_name=full_name,
             password_hash=hash_password("test-strong-passphrase-2026"),
             is_active=True,
+            must_change_password=must_change_password,
         )
         db.add(user)
         db.flush()
@@ -319,6 +331,7 @@ def create_authenticated_headers(
                 user_id=user.id,
                 workspace_id=workspace.id,
                 role=role,
+                is_convener=is_convener,
             )
         )
     db.commit()
@@ -329,6 +342,57 @@ def create_authenticated_headers(
         workspace_id=workspace.id,
         workspace_slug=workspace.slug,
         role=role,
+        is_convener=is_convener,
         settings=TEST_SETTINGS,
     )
     return {"Authorization": f"Bearer {token}"}, user, workspace
+
+
+def create_active_team(
+    db: Session,
+    *,
+    workspace: Workspace,
+    lead: User,
+    supervisor: User | None,
+    team_name: str = "Test Team",
+    extra_members: list[User] | None = None,
+    join_code: str | None = None,
+) -> Team:
+    """Seed a team (Active when supervisor is provided, else Forming/Awaiting)."""
+    from app.services.team_service import TeamService
+
+    team = Team(
+        workspace_id=workspace.id,
+        team_name=team_name,
+        cohort="Fall 2026",
+        lead_user_id=lead.id,
+        supervisor_user_id=supervisor.id if supervisor else None,
+        join_code=join_code or TeamService.generate_unique_join_code(db, workspace.id),
+        join_code_enabled=True,
+        status=TeamStatus.ACTIVE if supervisor else TeamStatus.AWAITING_SUPERVISOR,
+    )
+    db.add(team)
+    db.flush()
+    db.add(
+        TeamMember(
+            team_id=team.id,
+            workspace_id=workspace.id,
+            user_id=lead.id,
+            invited_email=lead.email,
+            role_in_team=TeamMemberRole.LEAD,
+            invite_status=TeamInviteStatus.ACCEPTED,
+        )
+    )
+    for member in extra_members or []:
+        db.add(
+            TeamMember(
+                team_id=team.id,
+                workspace_id=workspace.id,
+                user_id=member.id,
+                invited_email=member.email,
+                role_in_team=TeamMemberRole.MEMBER,
+                invite_status=TeamInviteStatus.ACCEPTED,
+            )
+        )
+    db.commit()
+    return team

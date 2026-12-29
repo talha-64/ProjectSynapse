@@ -33,10 +33,21 @@ export function configureApiTokenStore(store: TokenStore | null): void {
 export async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const data = (await response.json()) as {
-      detail?: string | Array<{ msg?: string }>;
+      detail?:
+        | string
+        | { code?: string; message?: string }
+        | Array<{ msg?: string }>;
     };
     if (typeof data?.detail === "string" && data.detail) {
       return data.detail;
+    }
+    if (
+      data?.detail &&
+      !Array.isArray(data.detail) &&
+      typeof data.detail === "object" &&
+      data.detail.message
+    ) {
+      return data.detail.message;
     }
     if (Array.isArray(data?.detail) && data.detail[0]?.msg) {
       return data.detail[0].msg;

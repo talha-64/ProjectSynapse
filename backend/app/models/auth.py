@@ -48,6 +48,9 @@ class User(Base):
     registration_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -74,6 +77,8 @@ class Workspace(Base):
     isolation_enforced: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     max_upload_size_mb: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
     min_similarity_score_pct: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
+    min_team_size: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    max_team_size: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -94,6 +99,11 @@ class WorkspaceMembership(Base):
     __tablename__ = "workspace_memberships"
     __table_args__ = (
         UniqueConstraint("user_id", "workspace_id", name="uq_membership_user_workspace"),
+        UniqueConstraint(
+            "workspace_id",
+            "registration_id",
+            name="uq_membership_workspace_registration_id",
+        ),
         Index("ix_memberships_user_workspace", "user_id", "workspace_id"),
     )
 
@@ -107,6 +117,14 @@ class WorkspaceMembership(Base):
     role: Mapped[WorkspaceRole] = mapped_column(
         SqlEnum(WorkspaceRole, name="workspace_role", native_enum=False),
         nullable=False,
+    )
+    is_convener: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    registration_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    invite_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="accepted"
+    )
+    credentials_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="active"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

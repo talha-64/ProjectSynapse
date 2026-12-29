@@ -24,6 +24,7 @@ from app.models.auth import (
 )
 from app.schemas.auth import (
     AuthTokenResponse,
+    FirstLoginPasswordChangeRequest,
     LoginRequest,
     PasswordResetConfirmRequest,
     RegisterRequest,
@@ -53,7 +54,7 @@ def _as_utc(dt: datetime) -> datetime:
 
 
 class AuthService:
-    """Handles user registration, login, rotating refresh tokens, logout, and password reset."""
+    """Handles student registration, login, first-login password change, refresh, and reset."""
 
     @staticmethod
     def _issue_session_tokens(
@@ -79,6 +80,7 @@ class AuthService:
             workspace_id=active_ws.id if active_ws else None,
             workspace_slug=active_ws.slug if active_ws else None,
             role=active_ws.role if active_ws else None,
+            is_convener=active_ws.is_convener if active_ws else False,
             settings=settings,
         )
 
@@ -101,6 +103,7 @@ class AuthService:
             workspaces=workspaces,
             active_workspace=active_ws,
             active_role=active_ws.role if active_ws else None,
+            is_convener=active_ws.is_convener if active_ws else False,
         )
         return response, refresh_row
 
@@ -112,6 +115,7 @@ class AuthService:
         payload: RegisterRequest,
         settings: Settings,
     ) -> AuthTokenResponse:
+        """Public self-registration: strictly student_submitter, no registration_id."""
         normalized_email = payload.email.strip().lower()
         existing = db.execute(
             select(User).where(User.email == normalized_email)
@@ -125,11 +129,10 @@ class AuthService:
         user = User(
             email=normalized_email,
             full_name=payload.full_name.strip(),
-            registration_id=(
-                payload.registration_id.strip() if payload.registration_id else None
-            ),
+            registration_id=None,
             password_hash=hash_password(payload.password),
             is_active=True,
+            must_change_password=False,
         )
         db.add(user)
         db.flush()
@@ -138,7 +141,11 @@ class AuthService:
         membership = WorkspaceMembership(
             user_id=user.id,
             workspace_id=default_ws.id,
-            role=WorkspaceRole(payload.role),
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            is_convener=False,
+            registration_id=None,
+            invite_status="accepted",
+            credentials_status="active",
         )
         db.add(membership)
         db.flush()
@@ -175,6 +182,50 @@ class AuthService:
         return response
 
     @classmethod
+    def change_first_login_password(
+        cls,
+        db: Session,
+        *,
+        user: User,
+        payload: FirstLoginPasswordChangeRequest,
+        settings: Settings,
+    ) -> AuthTokenResponse:
+        """Complete forced first-login password change and revoke prior refresh tokens."""
+        if not verify_password(payload.current_password, user.password_hash):
+            raise AuthError("Current temporary password is incorrect.", status_code=400)
+        if payload.current_password == payload.new_password:
+            raise AuthError(
+                "New password must differ from your temporary password.",
+                status_code=400,
+            )
+
+        now = _utcnow()
+        user.password_hash = hash_password(payload.new_password)
+        user.must_change_password = False
+
+        # Mark staff memberships as accepted & temporary credentials replaced.
+        db.execute(
+            update(WorkspaceMembership)
+            .where(WorkspaceMembership.user_id == user.id)
+            .values(invite_status="accepted", credentials_status="replaced")
+        )
+
+        # Revoke all prior refresh tokens for hygiene.
+        db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        db.flush()
+
+        response, _ = cls._issue_session_tokens(db, user=user, settings=settings)
+        db.commit()
+        return response
+
+    @classmethod
     def refresh(
         cls,
         db: Session,
@@ -192,7 +243,6 @@ class AuthService:
             raise AuthError("Invalid refresh token.", status_code=401)
 
         now = _utcnow()
-        # Reuse detection: if an already-revoked token is replayed, revoke the entire family.
         if stored.revoked_at is not None:
             db.execute(
                 update(RefreshToken)
@@ -259,7 +309,6 @@ class AuthService:
             return None
 
         now = _utcnow()
-        # Invalidate any prior unused reset tokens for this user.
         db.execute(
             update(PasswordResetToken)
             .where(
@@ -315,8 +364,8 @@ class AuthService:
             raise AuthError("Invalid or expired password reset token.", status_code=400)
 
         user.password_hash = hash_password(payload.new_password)
+        user.must_change_password = False
         reset_row.used_at = now
-        # Revoke all active refresh sessions after password reset.
         db.execute(
             update(RefreshToken)
             .where(

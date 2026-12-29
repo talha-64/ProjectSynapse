@@ -135,7 +135,7 @@ def test_rbac_matrix_and_admin_only_settings_update(
     )
     assert student_rbac.status_code == 200
     assert student_rbac.json()["can_manage_settings"] is False
-    assert len(student_rbac.json()["permissions"]) == 5
+    assert len(student_rbac.json()["permissions"]) == 7
 
     # Student & Faculty Evaluator are blocked from updating settings (403)
     for tok in (student_token, evaluator_token):

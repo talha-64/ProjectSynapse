@@ -1,25 +1,24 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models.auth import WorkspaceRole
 
-SelfRegisterRole = Literal["student_submitter", "supervisor", "faculty_evaluator"]
-
 
 class RegisterRequest(BaseModel):
-    """Public account registration request (tenant_admin explicitly disallowed)."""
+    """Public student-only account registration request (Figma 19:7).
+
+    No role toggle and no self-typed registration_id: all public signups become
+    `student_submitter` with `registration_id = None` and `must_change_password = False`.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     full_name: str = Field(..., min_length=2, max_length=255)
-    registration_id: str | None = Field(default=None, max_length=64)
     email: EmailStr
     password: str = Field(..., min_length=12, max_length=128)
-    role: SelfRegisterRole = "student_submitter"
 
 
 class LoginRequest(BaseModel):
@@ -29,6 +28,15 @@ class LoginRequest(BaseModel):
 
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class FirstLoginPasswordChangeRequest(BaseModel):
+    """Forced first-login password change for newly provisioned staff (Figma 105:1539)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=12, max_length=128)
 
 
 class RefreshRequest(BaseModel):
@@ -73,6 +81,7 @@ class UserProfileResponse(BaseModel):
     full_name: str
     registration_id: str | None = None
     is_active: bool
+    must_change_password: bool = False
     created_at: datetime
 
 
@@ -82,10 +91,14 @@ class WorkspaceSummaryLite(BaseModel):
     name: str
     description: str
     role: WorkspaceRole
+    is_convener: bool = False
+    registration_id: str | None = None
     proposal_count: int
     isolation_enforced: bool
     max_upload_size_mb: int
     min_similarity_score_pct: int
+    min_team_size: int = 2
+    max_team_size: int = 4
 
 
 class AuthTokenResponse(BaseModel):
@@ -97,6 +110,7 @@ class AuthTokenResponse(BaseModel):
     workspaces: list[WorkspaceSummaryLite]
     active_workspace: WorkspaceSummaryLite | None = None
     active_role: WorkspaceRole | None = None
+    is_convener: bool = False
 
 
 class MeResponse(BaseModel):
@@ -104,3 +118,4 @@ class MeResponse(BaseModel):
     workspaces: list[WorkspaceSummaryLite]
     active_workspace: WorkspaceSummaryLite | None = None
     active_role: WorkspaceRole | None = None
+    is_convener: bool = False

@@ -28,12 +28,13 @@ class TokenPayload(BaseModel):
     workspace_id: str | None = None
     workspace_slug: str | None = None
     role: WorkspaceRole | None = None
+    is_convener: bool = False
     exp: int
     iat: int
 
 
-# Canonical RBAC permission matrix aligned with Figma (node 21:104) and DESIGN.md.
-# Values describe display labels / scopes per role; None means denied (403).
+# Canonical 7-row RBAC permission matrix aligned with live Figma node 87:3120.
+# None means denied (unchecked); string indicates allowed or scoped allowance.
 RBAC_MATRIX_SPEC: list[dict[str, Any]] = [
     {
         "key": "view_proposals",
@@ -41,7 +42,7 @@ RBAC_MATRIX_SPEC: list[dict[str, Any]] = [
         "roles": {
             WorkspaceRole.STUDENT_SUBMITTER: "Own team",
             WorkspaceRole.SUPERVISOR: "Assigned teams",
-            WorkspaceRole.FACULTY_EVALUATOR: "allowed",
+            WorkspaceRole.FACULTY_EVALUATOR: "Read-only archive",
             WorkspaceRole.TENANT_ADMIN: "allowed",
         },
     },
@@ -49,7 +50,7 @@ RBAC_MATRIX_SPEC: list[dict[str, Any]] = [
         "key": "submit_proposals",
         "label": "Submit proposals",
         "roles": {
-            WorkspaceRole.STUDENT_SUBMITTER: "Own team",
+            WorkspaceRole.STUDENT_SUBMITTER: "Own team (supervisor required)",
             WorkspaceRole.SUPERVISOR: None,
             WorkspaceRole.FACULTY_EVALUATOR: None,
             WorkspaceRole.TENANT_ADMIN: "allowed",
@@ -67,17 +68,37 @@ RBAC_MATRIX_SPEC: list[dict[str, Any]] = [
     },
     {
         "key": "approve_continuation_scope",
-        "label": "Approve continuation scope",
+        "label": "Approve IP handshake",
         "roles": {
             WorkspaceRole.STUDENT_SUBMITTER: None,
-            WorkspaceRole.SUPERVISOR: "allowed",
+            WorkspaceRole.SUPERVISOR: "Assigned team",
             WorkspaceRole.FACULTY_EVALUATOR: None,
             WorkspaceRole.TENANT_ADMIN: "allowed",
         },
     },
     {
         "key": "manage_roles_and_settings",
-        "label": "Manage roles and settings",
+        "label": "Manage tenant policy",
+        "roles": {
+            WorkspaceRole.STUDENT_SUBMITTER: None,
+            WorkspaceRole.SUPERVISOR: None,
+            WorkspaceRole.FACULTY_EVALUATOR: None,
+            WorkspaceRole.TENANT_ADMIN: "allowed",
+        },
+    },
+    {
+        "key": "allocate_teams_and_edit_ids",
+        "label": "Allocate teams & edit IDs",
+        "roles": {
+            WorkspaceRole.STUDENT_SUBMITTER: None,
+            WorkspaceRole.SUPERVISOR: None,
+            WorkspaceRole.FACULTY_EVALUATOR: "is_convener only",
+            WorkspaceRole.TENANT_ADMIN: "allowed",
+        },
+    },
+    {
+        "key": "provision_staff",
+        "label": "Provision staff",
         "roles": {
             WorkspaceRole.STUDENT_SUBMITTER: None,
             WorkspaceRole.SUPERVISOR: None,
@@ -87,14 +108,33 @@ RBAC_MATRIX_SPEC: list[dict[str, Any]] = [
     },
 ]
 
+RBAC_SCOPE_RULES: list[str] = [
+    "Student Submitter: own team only. Proposal upload unlocks after a supervisor is assigned.",
+    "Supervisor: assigned teams only, including continuation handshake approvals.",
+    (
+        "Faculty Evaluator: governance is read-only unless is_convener is enabled "
+        "for supervisor allocation and official registration ID edits."
+    ),
+    (
+        "Tenant Admin: owns staff provisioning and tenant policy and may also "
+        "allocate supervisors and manage registration IDs."
+    ),
+]
+
 PERMISSION_ROLES: dict[str, set[WorkspaceRole]] = {
     row["key"]: {role for role, val in row["roles"].items() if val is not None}
     for row in RBAC_MATRIX_SPEC
 }
 
 
-def has_permission(role: WorkspaceRole, permission: str) -> bool:
-    """Return True if the canonical role is granted the named permission."""
+def has_permission(
+    role: WorkspaceRole, permission: str, *, is_convener: bool = False
+) -> bool:
+    """Return True if the canonical role (plus capability flag) holds `permission`."""
+    if permission == "allocate_teams_and_edit_ids":
+        return role == WorkspaceRole.TENANT_ADMIN or (
+            role == WorkspaceRole.FACULTY_EVALUATOR and is_convener
+        )
     allowed = PERMISSION_ROLES.get(permission, set())
     return role in allowed
 
@@ -117,6 +157,11 @@ def generate_opaque_token() -> str:
     return secrets.token_urlsafe(48)
 
 
+def generate_temporary_password() -> str:
+    """Generate a strong one-time >=16-character temporary password for provisioned staff."""
+    return f"Syn-{secrets.token_urlsafe(12)}"
+
+
 def hash_token(raw_token: str) -> str:
     """Return deterministic SHA-256 hex digest for storing opaque tokens safely."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
@@ -130,6 +175,7 @@ def create_access_token(
     workspace_id: str | None = None,
     workspace_slug: str | None = None,
     role: WorkspaceRole | None = None,
+    is_convener: bool = False,
 ) -> str:
     """Mint a short-lived signed JWT access token."""
     now = datetime.now(timezone.utc)
@@ -140,6 +186,7 @@ def create_access_token(
         "workspace_id": workspace_id,
         "workspace_slug": workspace_slug,
         "role": role.value if role else None,
+        "is_convener": bool(is_convener),
         "iat": int(now.timestamp()),
         "exp": int(expires.timestamp()),
     }

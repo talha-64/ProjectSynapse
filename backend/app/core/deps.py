@@ -40,6 +40,7 @@ class WorkspaceContext:
     user: User
     workspace: Workspace
     role: WorkspaceRole
+    is_convener: bool = False
 
 
 def get_auth_identity(
@@ -87,11 +88,22 @@ def get_current_workspace_context(
 ) -> WorkspaceContext:
     """Resolve authenticated user + verified workspace membership + canonical role.
 
+    Blocks workspace entry when `user.must_change_password` is True.
     Dev-header fallback (`X-Tenant-ID` / `X-User-ID`) is strictly disabled unless
     BOTH `APP_ENV == "development"` AND `ALLOW_DEV_HEADER_AUTH == True`.
     """
     if credentials is not None and credentials.scheme.lower() == "bearer":
         identity = get_auth_identity(credentials=credentials, db=db, settings=settings)
+        if identity.user.must_change_password:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "PASSWORD_CHANGE_REQUIRED",
+                    "message": (
+                        "You must change your temporary password before entering a workspace."
+                    ),
+                },
+            )
         workspace_id = identity.claims.workspace_id
         if not workspace_id:
             raise HTTPException(
@@ -108,6 +120,10 @@ def get_current_workspace_context(
             user=identity.user,
             workspace=membership.workspace,
             role=membership.role,
+            is_convener=bool(
+                membership.role == WorkspaceRole.FACULTY_EVALUATOR
+                and membership.is_convener
+            ),
         )
 
     # Strictly gated dev-only fallback (off by default).
@@ -136,11 +152,13 @@ def get_current_workspace_context(
             full_name=dev_user_id,
             password_hash="",
             is_active=True,
+            must_change_password=False,
         )
         return WorkspaceContext(
             user=dev_user,
             workspace=ws,
             role=WorkspaceRole.TENANT_ADMIN,
+            is_convener=False,
         )
 
     raise HTTPException(
@@ -172,7 +190,7 @@ def require_permission(permission: str) -> Callable[..., WorkspaceContext]:
     def _checker(
         ctx: WorkspaceContext = Depends(get_current_workspace_context),
     ) -> WorkspaceContext:
-        if not has_permission(ctx.role, permission):
+        if not has_permission(ctx.role, permission, is_convener=ctx.is_convener):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Role '{ctx.role.value}' is not permitted to perform '{permission}'.",
@@ -180,6 +198,20 @@ def require_permission(permission: str) -> Callable[..., WorkspaceContext]:
         return ctx
 
     return _checker
+
+
+def require_convener_or_admin(
+    ctx: WorkspaceContext = Depends(get_current_workspace_context),
+) -> WorkspaceContext:
+    """Allow only Tenant Admin or Faculty Evaluator with `is_convener=True`."""
+    if not has_permission(
+        ctx.role, "allocate_teams_and_edit_ids", is_convener=ctx.is_convener
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an FYP Convener or Tenant Admin can perform this governance action.",
+        )
+    return ctx
 
 
 def get_storage_service(

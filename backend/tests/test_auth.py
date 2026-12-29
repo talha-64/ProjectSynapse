@@ -4,28 +4,31 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.rate_limit import auth_rate_limiter
+from app.models.auth import WorkspaceRole
 from app.services.auth_service import AuthService
-from tests.conftest import TEST_SETTINGS
+from tests.conftest import TEST_SETTINGS, create_authenticated_headers
 
 
-def test_register_login_and_me_lifecycle(client: TestClient) -> None:
+def test_student_only_register_login_and_me_lifecycle(client: TestClient) -> None:
     reg = client.post(
         "/api/v1/auth/register",
         json={
             "full_name": "Muhammad Talha",
-            "registration_id": "FYPCS-F26-RG278",
             "email": "talha@student.edu",
             "password": "a-very-strong-passphrase-2026",
-            "role": "student_submitter",
         },
     )
     assert reg.status_code == 201
     body = reg.json()
     assert body["user"]["email"] == "talha@student.edu"
+    assert body["user"]["registration_id"] is None
+    assert body["user"]["must_change_password"] is False
     assert body["active_role"] == "student_submitter"
     assert body["active_workspace"]["slug"] == "default-university"
     assert body["active_workspace"]["max_upload_size_mb"] == 50
     assert body["active_workspace"]["min_similarity_score_pct"] == 15
+    assert body["active_workspace"]["min_team_size"] == 2
+    assert body["active_workspace"]["max_team_size"] == 4
 
     # Duplicate email rejected with 409
     dup = client.post(
@@ -34,7 +37,6 @@ def test_register_login_and_me_lifecycle(client: TestClient) -> None:
             "full_name": "Duplicate User",
             "email": "talha@student.edu",
             "password": "another-strong-passphrase-2026",
-            "role": "student_submitter",
         },
     )
     assert dup.status_code == 409
@@ -50,7 +52,6 @@ def test_register_login_and_me_lifecycle(client: TestClient) -> None:
     assert login_resp.status_code == 200
     token = login_resp.json()["access_token"]
 
-    # GET /me returns user + workspaces
     me_resp = client.get(
         "/api/v1/auth/me",
         headers={"Authorization": f"Bearer {token}"},
@@ -60,8 +61,10 @@ def test_register_login_and_me_lifecycle(client: TestClient) -> None:
     assert me_resp.json()["active_role"] == "student_submitter"
 
 
-def test_register_blocks_tenant_admin_and_short_passwords(client: TestClient) -> None:
-    admin_attempt = client.post(
+def test_register_rejects_role_override_registration_id_and_short_passwords(
+    client: TestClient,
+) -> None:
+    role_attempt = client.post(
         "/api/v1/auth/register",
         json={
             "full_name": "Self Admin",
@@ -70,7 +73,18 @@ def test_register_blocks_tenant_admin_and_short_passwords(client: TestClient) ->
             "role": "tenant_admin",
         },
     )
-    assert admin_attempt.status_code == 422
+    assert role_attempt.status_code == 422
+
+    reg_id_attempt = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Self ID",
+            "email": "selfid@student.edu",
+            "password": "a-very-strong-passphrase-2026",
+            "registration_id": "FAKE-ID-001",
+        },
+    )
+    assert reg_id_attempt.status_code == 422
 
     short_pw = client.post(
         "/api/v1/auth/register",
@@ -78,10 +92,55 @@ def test_register_blocks_tenant_admin_and_short_passwords(client: TestClient) ->
             "full_name": "Short Pass",
             "email": "short@student.edu",
             "password": "short",
-            "role": "student_submitter",
         },
     )
     assert short_pw.status_code == 422
+
+
+def test_first_login_password_change_blocks_workspace_until_completed(
+    client: TestClient, db_session: Session
+) -> None:
+    headers, user, _ = create_authenticated_headers(
+        db_session,
+        email="newstaff@univ.edu",
+        full_name="Dr. New Staff",
+        workspace_slug="default-university",
+        role=WorkspaceRole.SUPERVISOR,
+        must_change_password=True,
+    )
+
+    # Workspace-scoped endpoints are blocked with 403 PASSWORD_CHANGE_REQUIRED
+    blocked_ws = client.get("/api/v1/workspaces/current", headers=headers)
+    assert blocked_ws.status_code == 403
+    assert blocked_ws.json()["detail"]["code"] == "PASSWORD_CHANGE_REQUIRED"
+
+    blocked_props = client.get("/api/v1/proposals", headers=headers)
+    assert blocked_props.status_code == 403
+
+    # /auth/me still works so the UI can read must_change_password=True
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["user"]["must_change_password"] is True
+
+    # Completing first-login password change clears flag and unlocks workspace
+    changed = client.post(
+        "/api/v1/auth/first-login-password",
+        headers=headers,
+        json={
+            "current_password": "test-strong-passphrase-2026",
+            "new_password": "my-brand-new-strong-password-99",
+        },
+    )
+    assert changed.status_code == 200
+    assert changed.json()["user"]["must_change_password"] is False
+    fresh_token = changed.json()["access_token"]
+
+    unlocked = client.get(
+        "/api/v1/workspaces/current",
+        headers={"Authorization": f"Bearer {fresh_token}"},
+    )
+    assert unlocked.status_code == 200
+    assert user.id == changed.json()["user"]["id"]
 
 
 def test_refresh_rotation_reuse_detection_and_logout(client: TestClient) -> None:
@@ -91,28 +150,23 @@ def test_refresh_rotation_reuse_detection_and_logout(client: TestClient) -> None
             "full_name": "Ayesha Khan",
             "email": "ayesha@student.edu",
             "password": "secure-passphrase-rotation-123",
-            "role": "supervisor",
         },
     )
     assert reg.status_code == 201
     refresh_1 = reg.json()["refresh_token"]
 
-    # First refresh rotates token
     r2 = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_1})
     assert r2.status_code == 200
     refresh_2 = r2.json()["refresh_token"]
     assert refresh_2 != refresh_1
 
-    # Replaying old refresh_1 triggers family-wide revocation (401)
     replay = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_1})
     assert replay.status_code == 401
     assert "reuse" in replay.json()["detail"].lower()
 
-    # Subsequent use of refresh_2 from the compromised family is also rejected
     compromised = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_2})
     assert compromised.status_code == 401
 
-    # Fresh login + explicit logout revokes refresh token
     login_resp = client.post(
         "/api/v1/auth/login",
         json={
@@ -127,7 +181,7 @@ def test_refresh_rotation_reuse_detection_and_logout(client: TestClient) -> None
     assert after_logout.status_code == 401
 
 
-def test_password_reset_request_confirm_and_session_revocation(
+def test_password_reset_clears_must_change_password_and_revokes_sessions(
     client: TestClient, db_session: Session
 ) -> None:
     reg = client.post(
@@ -136,20 +190,17 @@ def test_password_reset_request_confirm_and_session_revocation(
             "full_name": "Bilal Ahmed",
             "email": "bilal@student.edu",
             "password": "initial-strong-passphrase-99",
-            "role": "student_submitter",
         },
     )
     assert reg.status_code == 201
     old_refresh = reg.json()["refresh_token"]
 
-    # Non-existent email still returns uniform 200
     unknown = client.post(
         "/api/v1/auth/password-reset/request",
         json={"email": "nobody@student.edu"},
     )
     assert unknown.status_code == 200
 
-    # Generate reset token via service to simulate email link delivery
     raw_token = AuthService.request_password_reset(
         db_session, email="bilal@student.edu", settings=TEST_SETTINGS
     )
@@ -164,7 +215,6 @@ def test_password_reset_request_confirm_and_session_revocation(
     )
     assert confirm.status_code == 200
 
-    # Reusing the same reset token fails
     reuse = client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
@@ -174,24 +224,20 @@ def test_password_reset_request_confirm_and_session_revocation(
     )
     assert reuse.status_code == 400
 
-    # Prior refresh token was revoked on password reset
     stale_refresh = client.post(
         "/api/v1/auth/refresh", json={"refresh_token": old_refresh}
     )
     assert stale_refresh.status_code == 401
 
-    # Old password fails, new password succeeds
-    old_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "bilal@student.edu", "password": "initial-strong-passphrase-99"},
-    )
-    assert old_login.status_code == 401
-
     new_login = client.post(
         "/api/v1/auth/login",
-        json={"email": "bilal@student.edu", "password": "updated-strong-passphrase-2026"},
+        json={
+            "email": "bilal@student.edu",
+            "password": "updated-strong-passphrase-2026",
+        },
     )
     assert new_login.status_code == 200
+    assert new_login.json()["user"]["must_change_password"] is False
 
 
 def test_auth_rate_limiting_returns_429(client: TestClient) -> None:

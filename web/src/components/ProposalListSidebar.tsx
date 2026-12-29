@@ -100,7 +100,15 @@ export function ProposalListSidebar({
                         {item.title || item.original_filename}
                       </span>
                       <span className="truncate text-[11px] font-normal leading-[16px] text-[#4b5563]">
-                        {item.uploaded_by} · {formatSubmissionDate(item.created_at)}
+                        {[
+                          item.uploaded_by_name
+                            ? `Uploaded by ${item.uploaded_by_name}`
+                            : item.uploaded_by,
+                          item.team_name,
+                          formatSubmissionDate(item.created_at),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
                     </div>
                     <ProposalStatusBadge status={item.status} />

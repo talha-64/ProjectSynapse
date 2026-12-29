@@ -17,12 +17,15 @@ class WorkspaceSwitchResponse(BaseModel):
     expires_in: int
     active_workspace: WorkspaceSummaryLite
     active_role: WorkspaceRole
+    is_convener: bool = False
 
 
 class TenantSettingsResponse(BaseModel):
     isolation_enforced: bool
     max_upload_size_mb: int
     min_similarity_score_pct: int
+    min_team_size: int = 2
+    max_team_size: int = 4
 
 
 class TenantSettingsUpdateRequest(BaseModel):
@@ -44,6 +47,8 @@ class RolePermissionRow(BaseModel):
 class WorkspaceRBACResponse(BaseModel):
     workspace: WorkspaceSummaryLite
     active_role: WorkspaceRole
+    is_convener: bool = False
     can_manage_settings: bool
     permissions: list[RolePermissionRow]
+    scope_rules: list[str]
     settings: TenantSettingsResponse

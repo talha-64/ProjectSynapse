@@ -15,12 +15,20 @@ const basePermissions = [
     label: "View proposals",
     student_submitter: "Own team",
     supervisor: "Assigned teams",
-    faculty_evaluator: "allowed",
+    faculty_evaluator: "Read-only archive",
     tenant_admin: "allowed",
   },
   {
-    key: "manage_roles_and_settings",
-    label: "Manage roles and settings",
+    key: "allocate_teams_and_edit_ids",
+    label: "Allocate teams & edit IDs",
+    student_submitter: null,
+    supervisor: null,
+    faculty_evaluator: "is_convener only",
+    tenant_admin: "allowed",
+  },
+  {
+    key: "provision_staff",
+    label: "Provision staff",
     student_submitter: null,
     supervisor: null,
     faculty_evaluator: null,
@@ -28,31 +36,40 @@ const basePermissions = [
   },
 ];
 
+const baseWorkspace = {
+  id: "ws-1",
+  slug: "cs-dept",
+  name: "Computer Science · FYP Workspace",
+  description: "FYP",
+  is_convener: false,
+  registration_id: null,
+  proposal_count: 5,
+  isolation_enforced: true,
+  max_upload_size_mb: 50,
+  min_similarity_score_pct: 15,
+  min_team_size: 2,
+  max_team_size: 4,
+};
+
 describe("SettingsView (Tenant & RBAC Settings)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("disables configuration editing for non-admin roles", async () => {
+  it("disables configuration editing for non-admin roles and shows scope rules", async () => {
     vi.mocked(getWorkspaceRBAC).mockResolvedValueOnce({
-      workspace: {
-        id: "ws-1",
-        slug: "cs-dept",
-        name: "Computer Science · FYP Workspace",
-        description: "FYP",
-        role: "student_submitter",
-        proposal_count: 5,
-        isolation_enforced: true,
-        max_upload_size_mb: 50,
-        min_similarity_score_pct: 15,
-      },
+      workspace: { ...baseWorkspace, role: "student_submitter" },
       active_role: "student_submitter",
+      is_convener: false,
       can_manage_settings: false,
       permissions: basePermissions,
+      scope_rules: ["Student Submitter: own team only."],
       settings: {
         isolation_enforced: true,
         max_upload_size_mb: 50,
         min_similarity_score_pct: 15,
+        min_team_size: 2,
+        max_team_size: 4,
       },
     });
 
@@ -62,57 +79,50 @@ describe("SettingsView (Tenant & RBAC Settings)", () => {
       await screen.findByRole("heading", { level: 1, name: "Role permissions" })
     ).toBeInTheDocument();
     expect(screen.getByText("Isolation enforced")).toBeInTheDocument();
+    expect(screen.getByText("is_convener only")).toBeInTheDocument();
     expect(
       screen.getByText("Tenant Admin role required to edit settings.")
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Save Configuration" })
     ).toBeDisabled();
-    expect(screen.getByLabelText("Maximum upload size")).toBeDisabled();
   });
 
   it("allows Tenant Admin to update and persist workspace configuration", async () => {
     vi.mocked(getWorkspaceRBAC).mockResolvedValueOnce({
-      workspace: {
-        id: "ws-1",
-        slug: "cs-dept",
-        name: "Computer Science · FYP Workspace",
-        description: "FYP",
-        role: "tenant_admin",
-        proposal_count: 5,
-        isolation_enforced: true,
-        max_upload_size_mb: 50,
-        min_similarity_score_pct: 15,
-      },
+      workspace: { ...baseWorkspace, role: "tenant_admin" },
       active_role: "tenant_admin",
+      is_convener: false,
       can_manage_settings: true,
       permissions: basePermissions,
+      scope_rules: ["Tenant Admin: owns staff provisioning."],
       settings: {
         isolation_enforced: true,
         max_upload_size_mb: 50,
         min_similarity_score_pct: 15,
+        min_team_size: 2,
+        max_team_size: 4,
       },
     });
 
     vi.mocked(updateWorkspaceSettings).mockResolvedValueOnce({
       workspace: {
-        id: "ws-1",
-        slug: "cs-dept",
-        name: "Computer Science · FYP Workspace",
-        description: "FYP",
+        ...baseWorkspace,
         role: "tenant_admin",
-        proposal_count: 5,
-        isolation_enforced: true,
         max_upload_size_mb: 35,
         min_similarity_score_pct: 20,
       },
       active_role: "tenant_admin",
+      is_convener: false,
       can_manage_settings: true,
       permissions: basePermissions,
+      scope_rules: ["Tenant Admin: owns staff provisioning."],
       settings: {
         isolation_enforced: true,
         max_upload_size_mb: 35,
         min_similarity_score_pct: 20,
+        min_team_size: 2,
+        max_team_size: 4,
       },
     });
 

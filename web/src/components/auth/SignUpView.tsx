@@ -1,25 +1,16 @@
 import React, { useState } from "react";
 import { AlertCircle, Eye, EyeOff, Loader2 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
-import type { SelfRegisterRole } from "../../types/auth";
 import { AuthShell } from "./AuthShell";
 
 interface SignUpViewProps {
   onNavigate: (hash: string) => void;
 }
 
-const ROLE_OPTIONS: Array<{ value: SelfRegisterRole; label: string }> = [
-  { value: "student_submitter", label: "Student Submitter" },
-  { value: "supervisor", label: "Supervisor" },
-  { value: "faculty_evaluator", label: "Faculty Evaluator" },
-];
-
 export function SignUpView({ onNavigate }: SignUpViewProps) {
   const { register } = useAuth();
   const [fullName, setFullName] = useState("");
-  const [registrationId, setRegistrationId] = useState("");
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<SelfRegisterRole>("student_submitter");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -46,13 +37,11 @@ export function SignUpView({ onNavigate }: SignUpViewProps) {
     try {
       const res = await register({
         full_name: fullName.trim(),
-        registration_id: registrationId.trim() || null,
         email: email.trim(),
         password,
-        role,
       });
       if (res.active_workspace) {
-        onNavigate("#/proposals");
+        onNavigate("#/home");
       } else {
         onNavigate("#/workspaces");
       }
@@ -73,7 +62,7 @@ export function SignUpView({ onNavigate }: SignUpViewProps) {
             Create an account
           </h1>
           <p className="text-[13px] font-normal leading-[20px] text-[#4b5563]">
-            Register with your university email address.
+            Register as a student submitter with your university email.
           </p>
         </div>
 
@@ -113,27 +102,10 @@ export function SignUpView({ onNavigate }: SignUpViewProps) {
 
           <div className="flex flex-col gap-[6px]">
             <label
-              htmlFor="signup-regid"
-              className="text-[13px] font-medium leading-[16px] text-[#111827]"
-            >
-              Registration ID
-            </label>
-            <input
-              id="signup-regid"
-              type="text"
-              value={registrationId}
-              onChange={(e) => setRegistrationId(e.target.value)}
-              placeholder="FYPCS-F26-RG278"
-              className="h-[40px] w-full rounded-[6px] border border-[#e5e7eb] bg-white px-[12px] text-[13px] leading-[20px] text-[#111827] placeholder:text-[#4b5563] focus:border-[#2563eb] focus:outline-none focus:ring-1 focus:ring-[#2563eb]"
-            />
-          </div>
-
-          <div className="flex flex-col gap-[6px]">
-            <label
               htmlFor="signup-email"
               className="text-[13px] font-medium leading-[16px] text-[#111827]"
             >
-              Email
+              University email
             </label>
             <input
               id="signup-email"
@@ -145,37 +117,6 @@ export function SignUpView({ onNavigate }: SignUpViewProps) {
               placeholder="student@example.edu"
               className="h-[40px] w-full rounded-[6px] border border-[#e5e7eb] bg-white px-[12px] text-[13px] leading-[20px] text-[#111827] placeholder:text-[#4b5563] focus:border-[#2563eb] focus:outline-none focus:ring-1 focus:ring-[#2563eb]"
             />
-          </div>
-
-          <div className="flex flex-col gap-[6px]">
-            <span className="text-[13px] font-medium leading-[16px] text-[#111827]">
-              Role
-            </span>
-            <div
-              role="radiogroup"
-              aria-label="Account role"
-              className="grid grid-cols-3 gap-[4px] rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[4px]"
-            >
-              {ROLE_OPTIONS.map((option) => {
-                const selected = role === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setRole(option.value)}
-                    className={`flex h-[32px] items-center justify-center rounded-[4px] px-[6px] text-center text-[11px] leading-[14px] transition ${
-                      selected
-                        ? "border border-[#e5e7eb] bg-white font-semibold text-[#111827]"
-                        : "font-medium text-[#4b5563] hover:text-[#111827]"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           <div className="flex flex-col gap-[6px]">
@@ -214,6 +155,11 @@ export function SignUpView({ onNavigate }: SignUpViewProps) {
               Use at least 12 characters. A unique passphrase works well.
             </p>
           </div>
+
+          <p className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] px-[10px] py-[8px] text-[11px] font-normal leading-[16px] text-[#4b5563]">
+            Official Registration IDs are assigned by the FYP Convener or Tenant
+            Admin.
+          </p>
         </div>
 
         <button

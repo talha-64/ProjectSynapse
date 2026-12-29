@@ -7,7 +7,11 @@ const mockProposals: ProposalSummary[] = [
   {
     id: "p-1",
     tenant_id: "default-university",
-    uploaded_by: "Muhammad Talha",
+    uploaded_by: "u-talha",
+    uploaded_by_name: "Muhammad Talha",
+    team_id: "t-synapse",
+    team_name: "Project Synapse",
+    supervisor_name: "Ma'am Asima Afzal",
     original_filename: "FYP-2026-014.pdf",
     content_type: "application/pdf",
     file_size_bytes: 20480,
@@ -97,6 +101,9 @@ describe("ProposalListSidebar", () => {
     expect(screen.getByText("DNA Extracted")).toBeInTheDocument();
     expect(screen.getByText("Parsing")).toBeInTheDocument();
     expect(screen.getByText("Failed")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Uploaded by Muhammad Talha · Project Synapse/i)
+    ).toBeInTheDocument();
 
     const selectedButton = screen.getByRole("button", {
       name: /Project Synapse/i,
