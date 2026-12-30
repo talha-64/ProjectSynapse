@@ -64,6 +64,7 @@ class MyTeamOverviewResponse(BaseModel):
     min_team_size: int
     max_team_size: int
     max_upload_size_mb: int
+    allow_upload_without_supervisor: bool = False
 
 
 class AssignedStudentItem(BaseModel):

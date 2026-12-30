@@ -387,3 +387,83 @@ def test_validation_dynamic_workspace_limit_and_corrupt_file_handling(
     failed_list = client.get("/api/v1/proposals?status=FAILED", headers=headers)
     assert failed_list.status_code == 200
     assert failed_list.json()["total"] == 1
+
+
+def test_allow_upload_without_supervisor_flag_bypass_and_strict_default(
+    client: TestClient, db_session: Session
+) -> None:
+    from app.core.config import get_settings
+    from tests.conftest import TEST_SETTINGS
+
+    stu_headers, student, ws = create_authenticated_headers(
+        db_session,
+        email="bypass-stu@alpha.edu",
+        full_name="Bypass Student",
+        workspace_slug="univ-bypass",
+        role=WorkspaceRole.STUDENT_SUBMITTER,
+    )
+    teamless_headers, _, _ = create_authenticated_headers(
+        db_session,
+        email="teamless@alpha.edu",
+        full_name="Teamless Student",
+        workspace_slug="univ-bypass",
+        role=WorkspaceRole.STUDENT_SUBMITTER,
+    )
+    team = create_active_team(
+        db_session, workspace=ws, lead=student, supervisor=None, team_name="NoSupTeam"
+    )
+    pdf_bytes = make_fyp_proposal_pdf_bytes()
+
+    # 1. Default ALLOW_UPLOAD_WITHOUT_SUPERVISOR=False -> strict 409 SUPERVISOR_REQUIRED
+    strict_resp = client.post(
+        "/api/v1/proposals/ingest",
+        headers=stu_headers,
+        files={"file": ("strict.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert strict_resp.status_code == 409
+    assert strict_resp.json()["detail"]["code"] == "SUPERVISOR_REQUIRED"
+    strict_my = client.get("/api/v1/teams/my", headers=stu_headers).json()
+    assert strict_my["allow_upload_without_supervisor"] is False
+    assert strict_my["team"]["upload_unlocked"] is False
+    strict_ws = client.get("/api/v1/workspaces/current", headers=stu_headers).json()
+    assert strict_ws["allow_upload_without_supervisor"] is False
+
+    # 2. Override ALLOW_UPLOAD_WITHOUT_SUPERVISOR=True -> upload succeeds with team_id attached
+    bypass_settings = TEST_SETTINGS.model_copy(
+        update={"ALLOW_UPLOAD_WITHOUT_SUPERVISOR": True}
+    )
+    prev_override = client.app.dependency_overrides.get(get_settings)
+    client.app.dependency_overrides[get_settings] = lambda: bypass_settings
+    try:
+        my_bypass = client.get("/api/v1/teams/my", headers=stu_headers).json()
+        assert my_bypass["allow_upload_without_supervisor"] is True
+        assert my_bypass["team"]["upload_unlocked"] is True
+        ws_bypass = client.get("/api/v1/workspaces/current", headers=stu_headers).json()
+        assert ws_bypass["allow_upload_without_supervisor"] is True
+
+        # Teamless student is STILL blocked with 409 TEAM_REQUIRED
+        no_team = client.post(
+            "/api/v1/proposals/ingest",
+            headers=teamless_headers,
+            files={"file": ("noteam.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert no_team.status_code == 409
+        assert no_team.json()["detail"]["code"] == "TEAM_REQUIRED"
+
+        # Student with team (no supervisor) succeeds -> 201 + team_id linked
+        ok_resp = client.post(
+            "/api/v1/proposals/ingest",
+            headers=stu_headers,
+            files={"file": ("bypass.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert ok_resp.status_code == 201
+        data = ok_resp.json()
+        assert data["team_id"] == team.id
+        assert data["team_name"] == "NoSupTeam"
+        assert data["supervisor_name"] is None
+        assert data["status"] == "DNA_EXTRACTED"
+    finally:
+        if prev_override is not None:
+            client.app.dependency_overrides[get_settings] = prev_override
+        else:
+            client.app.dependency_overrides.pop(get_settings, None)

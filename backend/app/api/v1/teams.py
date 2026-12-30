@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.deps import WorkspaceContext, require_roles
 from app.db.session import get_db
 from app.models.auth import WorkspaceRole
@@ -23,9 +24,15 @@ router = APIRouter(prefix="/teams", tags=["teams"])
 def get_my_team(
     ctx: WorkspaceContext = Depends(require_roles(WorkspaceRole.STUDENT_SUBMITTER)),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> MyTeamOverviewResponse:
     """Return the signed-in student's active workspace team and join-code details."""
-    return TeamService.get_my_overview(db, workspace=ctx.workspace, user=ctx.user)
+    return TeamService.get_my_overview(
+        db,
+        workspace=ctx.workspace,
+        user=ctx.user,
+        allow_upload_without_supervisor=settings.is_supervisor_upload_gate_bypassed,
+    )
 
 
 @router.get("/assigned", response_model=AssignedRosterResponse)

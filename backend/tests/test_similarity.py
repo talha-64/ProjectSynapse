@@ -650,3 +650,186 @@ def test_teammate_and_assigned_supervisor_share_identical_proposal_and_report_pa
             == 404
         )
     assert h_admin is not None
+
+
+def _make_pdf_with_text(text: str) -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), text)
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def test_incremental_auto_refresh_on_ingest_preserves_verdicts_and_tenant_isolation(
+    client, db_session: Session
+) -> None:
+    """Proposal 2 ingest auto-refreshes Proposal 1, preserves verdicts, and isolates tenants."""
+    # Workspace A: Student A (Team A), Student B (Team B), Supervisor, Evaluator
+    h_stu_a, stu_a, ws_a = create_authenticated_headers(
+        db_session,
+        email="inc_stu_a@uni.edu",
+        role=WorkspaceRole.STUDENT_SUBMITTER,
+        workspace_slug="inc-ws-a",
+        full_name="Student Alpha",
+    )
+    h_stu_b, stu_b, _ = create_authenticated_headers(
+        db_session,
+        email="inc_stu_b@uni.edu",
+        role=WorkspaceRole.STUDENT_SUBMITTER,
+        workspace_slug="inc-ws-a",
+        full_name="Student Beta",
+    )
+    _, sup_a, _ = create_authenticated_headers(
+        db_session,
+        email="inc_sup@uni.edu",
+        role=WorkspaceRole.SUPERVISOR,
+        workspace_slug="inc-ws-a",
+        full_name="Supervisor Alpha",
+    )
+    h_eval, evaluator, _ = create_authenticated_headers(
+        db_session,
+        email="inc_eval@uni.edu",
+        role=WorkspaceRole.FACULTY_EVALUATOR,
+        workspace_slug="inc-ws-a",
+        full_name="Dr. Evaluator",
+    )
+    create_active_team(
+        db_session, workspace=ws_a, lead=stu_a, supervisor=sup_a, team_name="Team Alpha"
+    )
+    create_active_team(
+        db_session, workspace=ws_a, lead=stu_b, supervisor=sup_a, team_name="Team Beta"
+    )
+
+    # Workspace B (other tenant): Student C (Team C)
+    h_stu_c, stu_c, ws_b = create_authenticated_headers(
+        db_session,
+        email="inc_stu_c@other.edu",
+        role=WorkspaceRole.STUDENT_SUBMITTER,
+        workspace_slug="inc-ws-b",
+        full_name="Student Gamma",
+    )
+    _, sup_b, _ = create_authenticated_headers(
+        db_session,
+        email="inc_sup_b@other.edu",
+        role=WorkspaceRole.SUPERVISOR,
+        workspace_slug="inc-ws-b",
+        full_name="Supervisor Beta",
+    )
+    create_active_team(
+        db_session, workspace=ws_b, lead=stu_c, supervisor=sup_b, team_name="Team Gamma"
+    )
+
+    shared_text = (
+        "Proposal Intelligence & Novelty Analysis Platform\n\n"
+        "Abstract\n"
+        "A multi-tenant academic proposal novelty analysis platform using FastAPI, "
+        "PostgreSQL pgvector HNSW embeddings, and Neo4j lineage graphs.\n\n"
+        "Problem Statement\n"
+        "Universities struggle to detect duplicate final year project proposals "
+        "across cohorts and departments.\n\n"
+        "Methodology\n"
+        "Extract structured Proposal DNA with Pydantic and compute multi-factor "
+        "pgvector cosine similarity."
+    )
+
+    # Seed an archive proposal in Workspace A so Proposal 1 has a match we can put a verdict on
+    archive = _seed_dna_proposal(
+        db_session,
+        workspace=ws_a,
+        owner=evaluator,
+        team_id=None,
+        filename="FYP-2024-089.pdf",
+        title="Archive Proposal Intelligence System",
+        domain="EdTech",
+        problem=(
+            "Universities struggle to detect duplicate final year project proposals "
+            "across cohorts and departments."
+        ),
+        solution=(
+            "A multi-tenant academic proposal novelty analysis platform using FastAPI "
+            "and PostgreSQL pgvector HNSW embeddings."
+        ),
+        architecture="FastAPI + PostgreSQL + pgvector",
+        tech_stack=["FastAPI", "PostgreSQL", "pgvector"],
+    )
+    db_session.commit()
+
+    # Cross-tenant Proposal C uploaded in Workspace B
+    resp_c = client.post(
+        "/api/v1/proposals/ingest",
+        headers=h_stu_c,
+        files={"file": ("prop_c.pdf", _make_pdf_with_text(shared_text), "application/pdf")},
+    )
+    assert resp_c.status_code == 201
+    prop_c_id = resp_c.json()["id"]
+    rep_c_before = client.get(
+        f"/api/v1/similarity/proposals/{prop_c_id}?auto_compute=false", headers=h_stu_c
+    ).json()
+    run_c_before = rep_c_before["run_id"]
+
+    # Student A uploads Proposal 1 in Workspace A
+    resp_1 = client.post(
+        "/api/v1/proposals/ingest",
+        headers=h_stu_a,
+        files={"file": ("prop_1.pdf", _make_pdf_with_text(shared_text), "application/pdf")},
+    )
+    assert resp_1.status_code == 201
+    prop_1_id = resp_1.json()["id"]
+
+    rep_1_before = client.get(
+        f"/api/v1/similarity/proposals/{prop_1_id}?auto_compute=false", headers=h_stu_a
+    ).json()
+    assert rep_1_before["status"] == "completed"
+    run_1_before = rep_1_before["run_id"]
+    archive_matches = [
+        m for m in rep_1_before["matches"] if m["target_proposal_id"] == archive.id
+    ]
+    assert len(archive_matches) == 1
+
+    # Evaluator records a manual verdict on Proposal 1 -> Archive
+    verdict_resp = client.patch(
+        f"/api/v1/similarity/matches/{archive_matches[0]['id']}/verdict",
+        headers=h_eval,
+        json={
+            "assessment": "evolved_lineage",
+            "verdict_note": "Preserved manual lineage rationale.",
+        },
+    )
+    assert verdict_resp.status_code == 200
+
+    # Student B uploads Proposal 2 in Workspace A -> triggers automatic incremental refresh!
+    resp_2 = client.post(
+        "/api/v1/proposals/ingest",
+        headers=h_stu_b,
+        files={"file": ("prop_2.pdf", _make_pdf_with_text(shared_text), "application/pdf")},
+    )
+    assert resp_2.status_code == 201
+    prop_2_id = resp_2.json()["id"]
+
+    # (a) Proposal 1's stored report automatically reflects Proposal 2 WITHOUT calling /run
+    rep_1_after = client.get(
+        f"/api/v1/similarity/proposals/{prop_1_id}?auto_compute=false", headers=h_stu_a
+    ).json()
+    assert rep_1_after["run_id"] != run_1_before
+    assert rep_1_after["auto_refreshed"] is True
+    assert rep_1_after["updated_at"] is not None
+    target_ids_after = {m["target_proposal_id"] for m in rep_1_after["matches"]}
+    assert prop_2_id in target_ids_after
+
+    # (b) Existing manual evaluator verdict on Proposal 1 -> Archive is preserved
+    archive_match_after = next(
+        m for m in rep_1_after["matches"] if m["target_proposal_id"] == archive.id
+    )
+    assert archive_match_after["assessment"] == "evolved_lineage"
+    assert archive_match_after["verdict_note"] == "Preserved manual lineage rationale."
+    assert archive_match_after["decided_by_user_id"] == evaluator.id
+
+    # (c) Cross-tenant Proposal C in Workspace B was NEVER affected
+    rep_c_after = client.get(
+        f"/api/v1/similarity/proposals/{prop_c_id}?auto_compute=false", headers=h_stu_c
+    ).json()
+    assert rep_c_after["run_id"] == run_c_before
+    assert all(m["target_proposal_id"] != prop_2_id for m in rep_c_after["matches"])

@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.auth import router as auth_router
 from app.api.v1.governance import router as governance_router
+from app.api.v1.graph import router as graph_router
 from app.api.v1.health import router as health_router
 from app.api.v1.proposals import router as proposals_router
 from app.api.v1.similarity import router as similarity_router
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(governance_router, prefix=settings.API_V1_PREFIX)
     app.include_router(proposals_router, prefix=settings.API_V1_PREFIX)
     app.include_router(similarity_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(graph_router, prefix=settings.API_V1_PREFIX)
     return app
 
 

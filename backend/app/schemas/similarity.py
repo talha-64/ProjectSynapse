@@ -65,6 +65,8 @@ class SimilarityReportResponse(BaseModel):
     candidate_count: int = 0
     is_stale: bool = False
     created_at: datetime | None = None
+    updated_at: datetime | None = None
+    auto_refreshed: bool = False
     matches: list[SimilarityMatchResponse] = Field(default_factory=list)
 
 

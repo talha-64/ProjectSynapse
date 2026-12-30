@@ -588,9 +588,11 @@ export function HomeView({
             ) : (
               <p className="mt-[8px] text-[12px] text-[#4b5563]">
                 No proposal uploaded yet.{" "}
-                {team?.upload_unlocked
+                {team?.supervisor_user_id
                   ? "Your supervisor is assigned — upload your team's PDF or DOCX in Proposals."
-                  : "Upload unlocks once a supervisor is assigned by the FYP Convener or Tenant Admin."}
+                  : team?.upload_unlocked
+                    ? "Test mode: supervisor gate bypassed — upload your team's PDF or DOCX in Proposals."
+                    : "Upload unlocks once a supervisor is assigned by the FYP Convener or Tenant Admin."}
               </p>
             )}
           </div>

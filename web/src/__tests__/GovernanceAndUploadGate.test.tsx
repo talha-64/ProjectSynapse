@@ -64,6 +64,30 @@ describe("Governance, Team Join Codes, Roster Visibility & Upload Gate UI", () =
     expect(screen.queryByTestId("proposal-file-input")).not.toBeInTheDocument();
   });
 
+  it("unlocks upload zone and displays Test mode notice when supervisor gate is bypassed", () => {
+    render(
+      <ProposalUploadZone
+        isUploading={false}
+        onUpload={vi.fn()}
+        maxSizeMb={50}
+        uploadGate={{
+          isLocked: false,
+          teamCreated: true,
+          supervisorAssigned: false,
+          supervisorGateBypassed: true,
+          cohortLabel: "Fall 2026",
+          statusLabel: "forming",
+        }}
+      />
+    );
+
+    expect(
+      screen.getByTestId("supervisor-gate-bypass-notice")
+    ).toHaveTextContent(/Test mode: supervisor gate bypassed/i);
+    expect(screen.getByTestId("proposal-file-input")).toBeInTheDocument();
+    expect(screen.queryByText("Upload locked")).not.toBeInTheDocument();
+  });
+
   it("renders Join Team by Code for teamless students and Team Join Code controls for leads (no email invites)", async () => {
     vi.mocked(joinTeamByCode).mockResolvedValueOnce({
       id: "t-1",

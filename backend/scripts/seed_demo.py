@@ -1,23 +1,26 @@
-"""Idempotent demo data seed script for the ProjectSynapse showcase.
+"""Idempotent workspace & staff bootstrap script for ProjectSynapse.
 
-Populates:
+By default (no flags), populates ONLY core workspace and active staff accounts:
 - Default workspace (`default-university`: Computer Science · FYP Workspace)
-- Tenant Admin: Ma'am Zobia Zafar
-- Convener-enabled Faculty Evaluator: Dr. Hira Nadeem (is_convener=True)
-- Non-Convener Faculty Evaluator: Touseef Javaid (is_convener=False)
-- Supervisors: Ma'am Asima Afzal, Dr. Sana Mir
-- 3 Teams:
-  1. AccessPath (Forming — 1 student, no supervisor)
-  2. ClinicAtlas (Awaiting supervisor — 2 students, no supervisor)
-  3. Project Synapse (Active — 3 students: Muhammad Talha, Ahmad Yaqoob, Muhammad Yousaf;
-     assigned to Ma'am Asima Afzal)
+- Tenant Admin: Ma'am Zobia Zafar (`zobia.zafar@usa.edu.pk`)
+- Convener-enabled Faculty Evaluator: Touseef Javaid (`touseef.javaid@usa.edu.pk`, is_convener=True)
+- Supervisor: Ma'am Asima Afzal (`asima.afzal@usa.edu.pk`)
+
+Pass `--with-dummies` explicitly to also seed demo/dummy fixtures:
+- Dummy staff: Dr. Hira Nadeem (`hira.nadeem@example.edu`), Dr. Sana Mir (`sana.mir@example.edu`)
+- Dummy students & teams: Project Synapse (`SYNA-2026`), ClinicAtlas (`CLIN-2026`),
+  AccessPath (`ACCE-2026`), and unassigned student Ayesha Noor (`ayesha.noor@example.edu`)
+- Archive demo proposals: `FYP-2024-089`, `FYP-2024-071`, `FYP-2025-033`,
+  `FYP-2024-052`, and `FYP-2026-014` with pgvector embeddings and sample similarity run.
 
 Run from `backend/`:
     .\.venv\Scripts\python.exe scripts\seed_demo.py
+    .\.venv\Scripts\python.exe scripts\seed_demo.py --with-dummies
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import sys
 from pathlib import Path
@@ -159,42 +162,30 @@ def _upsert_team(
     return team
 
 
-def seed_demo(db: Session) -> None:
+def seed_demo(db: Session, *, with_dummies: bool = False) -> None:
     settings = get_settings()
     ws = WorkspaceService.ensure_default_workspace(db, settings)
 
-    # Staff & Admin accounts
+    # Core Staff & Admin accounts (always ensured)
     admin = _upsert_user(
-        db, email="zobia.zafar@example.edu", full_name="Ma'am Zobia Zafar"
+        db, email="zobia.zafar@usa.edu.pk", full_name="Ma'am Zobia Zafar"
     )
     _upsert_membership(db, user=admin, workspace=ws, role=WorkspaceRole.TENANT_ADMIN)
 
-    convener = _upsert_user(
-        db, email="hira.nadeem@example.edu", full_name="Dr. Hira Nadeem"
-    )
-    _upsert_membership(
-        db,
-        user=convener,
-        workspace=ws,
-        role=WorkspaceRole.FACULTY_EVALUATOR,
-        is_convener=True,
-        credentials_status="replaced",
-    )
-
     evaluator = _upsert_user(
-        db, email="touseef.javaid@example.edu", full_name="Touseef Javaid"
+        db, email="touseef.javaid@usa.edu.pk", full_name="Touseef Javaid"
     )
     _upsert_membership(
         db,
         user=evaluator,
         workspace=ws,
         role=WorkspaceRole.FACULTY_EVALUATOR,
-        is_convener=False,
+        is_convener=True,
         credentials_status="replaced",
     )
 
     sup_asima = _upsert_user(
-        db, email="asima.afzal@example.edu", full_name="Ma'am Asima Afzal"
+        db, email="asima.afzal@usa.edu.pk", full_name="Ma'am Asima Afzal"
     )
     _upsert_membership(
         db,
@@ -204,133 +195,160 @@ def seed_demo(db: Session) -> None:
         credentials_status="replaced",
     )
 
-    sup_sana = _upsert_user(
-        db, email="sana.mir@example.edu", full_name="Dr. Sana Mir"
-    )
-    _upsert_membership(
-        db,
-        user=sup_sana,
-        workspace=ws,
-        role=WorkspaceRole.SUPERVISOR,
-        credentials_status="replaced",
-    )
+    if with_dummies:
+        readonly_eval = _upsert_user(
+            db, email="hira.nadeem@example.edu", full_name="Dr. Hira Nadeem"
+        )
+        _upsert_membership(
+            db,
+            user=readonly_eval,
+            workspace=ws,
+            role=WorkspaceRole.FACULTY_EVALUATOR,
+            is_convener=False,
+            credentials_status="replaced",
+        )
 
-    # Team 1: Active Team (Project Synapse — 3 students, supervisor assigned)
-    talha = _upsert_user(db, email="talha@example.edu", full_name="Muhammad Talha")
-    ahmad = _upsert_user(db, email="ahmad@example.edu", full_name="Ahmad Yaqoob")
-    yousaf = _upsert_user(db, email="yousaf@example.edu", full_name="Muhammad Yousaf")
-    _upsert_membership(
-        db,
-        user=talha,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id="FYPCS-F26-RG278",
-    )
-    _upsert_membership(
-        db,
-        user=ahmad,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id="FYPCS-F26-RG279",
-    )
-    _upsert_membership(
-        db,
-        user=yousaf,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id=None,  # Pending Registration ID for live Convener edit demo
-    )
-    synapse_team = _upsert_team(
-        db,
-        workspace=ws,
-        team_name="Project Synapse",
-        cohort="Fall 2026",
-        lead=talha,
-        members=[talha, ahmad, yousaf],
-        supervisor=sup_asima,
-        status=TeamStatus.ACTIVE,
-        join_code="SYNA-2026",
-    )
+        sup_sana = _upsert_user(
+            db, email="sana.mir@example.edu", full_name="Dr. Sana Mir"
+        )
+        _upsert_membership(
+            db,
+            user=sup_sana,
+            workspace=ws,
+            role=WorkspaceRole.SUPERVISOR,
+            credentials_status="replaced",
+        )
 
-    # Team 2: Awaiting Supervisor (ClinicAtlas — 2 students, no supervisor yet)
-    sara = _upsert_user(db, email="sara@example.edu", full_name="Sara Malik")
-    bilal = _upsert_user(db, email="bilal@example.edu", full_name="Bilal Ahmed")
-    _upsert_membership(
-        db,
-        user=sara,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id="FYPCS-F26-RG301",
-    )
-    _upsert_membership(
-        db,
-        user=bilal,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id=None,
-    )
-    _upsert_team(
-        db,
-        workspace=ws,
-        team_name="ClinicAtlas",
-        cohort="Fall 2026",
-        lead=sara,
-        members=[sara, bilal],
-        supervisor=None,
-        status=TeamStatus.AWAITING_SUPERVISOR,
-        join_code="CLIN-2026",
-    )
+        # Team 1: Active Team (Project Synapse — 3 dummy students, supervisor assigned)
+        talha = _upsert_user(db, email="talha@example.edu", full_name="Muhammad Talha")
+        ahmad = _upsert_user(db, email="ahmad@example.edu", full_name="Ahmad Yaqoob")
+        yousaf = _upsert_user(db, email="yousaf@example.edu", full_name="Muhammad Yousaf")
+        _upsert_membership(
+            db,
+            user=talha,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id="FYPCS-F26-RG278",
+        )
+        _upsert_membership(
+            db,
+            user=ahmad,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id="FYPCS-F26-RG279",
+        )
+        _upsert_membership(
+            db,
+            user=yousaf,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id=None,  # Pending Registration ID for live Convener edit demo
+        )
+        synapse_team = _upsert_team(
+            db,
+            workspace=ws,
+            team_name="Project Synapse",
+            cohort="Fall 2026",
+            lead=talha,
+            members=[talha, ahmad, yousaf],
+            supervisor=sup_asima,
+            status=TeamStatus.ACTIVE,
+            join_code="SYNA-2026",
+        )
 
-    # Team 3: Forming (AccessPath — 1 student, no supervisor yet)
-    hamza = _upsert_user(db, email="hamza@example.edu", full_name="Hamza Raza")
-    _upsert_membership(
-        db,
-        user=hamza,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id=None,
-    )
-    _upsert_team(
-        db,
-        workspace=ws,
-        team_name="AccessPath",
-        cohort="Fall 2026",
-        lead=hamza,
-        members=[hamza],
-        supervisor=None,
-        status=TeamStatus.FORMING,
-        join_code="ACCE-2026",
-    )
+        # Team 2: Awaiting Supervisor (ClinicAtlas — 2 dummy students, no supervisor yet)
+        sara = _upsert_user(db, email="sara@example.edu", full_name="Sara Malik")
+        bilal = _upsert_user(db, email="bilal@example.edu", full_name="Bilal Ahmed")
+        _upsert_membership(
+            db,
+            user=sara,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id="FYPCS-F26-RG301",
+        )
+        _upsert_membership(
+            db,
+            user=bilal,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id=None,
+        )
+        _upsert_team(
+            db,
+            workspace=ws,
+            team_name="ClinicAtlas",
+            cohort="Fall 2026",
+            lead=sara,
+            members=[sara, bilal],
+            supervisor=None,
+            status=TeamStatus.AWAITING_SUPERVISOR,
+            join_code="CLIN-2026",
+        )
 
-    # Unassigned demo student (no team yet — ready to test Join Team by Code & Unassigned filter)
-    ayesha = _upsert_user(db, email="ayesha.noor@example.edu", full_name="Ayesha Noor")
-    _upsert_membership(
-        db,
-        user=ayesha,
-        workspace=ws,
-        role=WorkspaceRole.STUDENT_SUBMITTER,
-        registration_id=None,
-    )
+        # Team 3: Forming (AccessPath — 1 dummy student, no supervisor yet)
+        hamza = _upsert_user(db, email="hamza@example.edu", full_name="Hamza Raza")
+        _upsert_membership(
+            db,
+            user=hamza,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id=None,
+        )
+        _upsert_team(
+            db,
+            workspace=ws,
+            team_name="AccessPath",
+            cohort="Fall 2026",
+            lead=hamza,
+            members=[hamza],
+            supervisor=None,
+            status=TeamStatus.FORMING,
+            join_code="ACCE-2026",
+        )
 
-    _seed_archive_and_similarity(
-        db,
-        ws=ws,
-        settings=settings,
-        synapse_team=synapse_team,
-        talha=talha,
-        admin=admin,
-        evaluator=evaluator,
-    )
+        # Unassigned dummy student
+        ayesha = _upsert_user(db, email="ayesha.noor@example.edu", full_name="Ayesha Noor")
+        _upsert_membership(
+            db,
+            user=ayesha,
+            workspace=ws,
+            role=WorkspaceRole.STUDENT_SUBMITTER,
+            registration_id=None,
+        )
+
+        _seed_archive_and_similarity(
+            db,
+            ws=ws,
+            settings=settings,
+            synapse_team=synapse_team,
+            talha=talha,
+            admin=admin,
+            evaluator=evaluator,
+        )
 
     db.commit()
-    print(f"Seeded demo workspace '{ws.slug}' ({ws.name}) successfully.")
-    print(f"Demo accounts password: {DEMO_PASSWORD}")
-    print("  Admin:      zobia.zafar@example.edu")
-    print("  Convener:   hira.nadeem@example.edu")
-    print("  Evaluator:  touseef.javaid@example.edu")
-    print("  Supervisor: asima.afzal@example.edu, sana.mir@example.edu")
-    print("  Students:   talha@example.edu (SYNA-2026), sara@example.edu (CLIN-2026), hamza@example.edu (ACCE-2026), ayesha.noor@example.edu (Unassigned)")
-    print("  Archive:    FYP-2026-014 (Project Synapse) + 4 historical archive proposals with pgvector embeddings")
+    mode_label = "with dummy fixtures" if with_dummies else "core workspace & staff only"
+    print(f"Seeded workspace '{ws.slug}' ({ws.name}) successfully ({mode_label}).")
+    print(f"Default bootstrap password (new accounts only): {DEMO_PASSWORD}")
+    print("  Admin:              zobia.zafar@usa.edu.pk")
+    print("  Evaluator/Convener: touseef.javaid@usa.edu.pk (is_convener=True)")
+    print("  Supervisor:         asima.afzal@usa.edu.pk")
+    if with_dummies:
+        print("  Dummy Evaluator:    hira.nadeem@example.edu")
+        print("  Dummy Supervisor:   sana.mir@example.edu")
+        print(
+            "  Dummy Students:     talha@example.edu (SYNA-2026), sara@example.edu "
+            "(CLIN-2026), hamza@example.edu (ACCE-2026), ayesha.noor@example.edu (Unassigned)"
+        )
+        print(
+            "  Dummy Archive:      FYP-2026-014 (Project Synapse) + 4 historical archive "
+            "proposals with pgvector embeddings"
+        )
+    else:
+        print(
+            "  (Dummy staff, students, teams, and archive proposals skipped; "
+            "pass --with-dummies to include.)"
+        )
 
 
 def _upsert_seeded_proposal(
@@ -491,7 +509,9 @@ def _seed_archive_and_similarity(
                     "retrieval with cosine similarity ranking to recommend distinct research "
                     "directions."
                 ),
-                research_questions=["Does section-level semantic scoring outperform keyword search?"],
+                research_questions=[
+                    "Does section-level semantic scoring outperform keyword search?"
+                ],
                 objectives=["Rank candidate topics using dense vector similarity."],
                 key_features=["Section-level embeddings", "Cosine similarity ranking"],
                 tech_stack=["Python", "PostgreSQL", "pgvector", "scikit-learn"],
@@ -520,7 +540,9 @@ def _seed_archive_and_similarity(
                     "Deliver a lightweight milestone calendar and supervisor check-in tracker "
                     "with automated email reminders and rubric scorecards."
                 ),
-                research_questions=["Do structured weekly check-ins improve capstone completion rates?"],
+                research_questions=[
+                    "Do structured weekly check-ins improve capstone completion rates?"
+                ],
                 objectives=["Track weekly capstone milestones and supervisor sign-offs."],
                 key_features=["Milestone calendar", "Attendance logs", "Rubric export"],
                 tech_stack=["Node.js", "Express", "MongoDB", "Vue.js"],
@@ -565,7 +587,8 @@ def _seed_archive_and_similarity(
             "scoring, RBAC governance, and calibrated evaluator decisions."
         ),
         research_questions=[
-            "How accurately does section-level Proposal DNA + pgvector HNSW detect conceptual overlap?"
+            "How accurately does section-level Proposal DNA + pgvector HNSW "
+            "detect conceptual overlap?"
         ],
         objectives=[
             "Extract validated Proposal DNA from PDF/DOCX documents.",
@@ -636,6 +659,23 @@ def _seed_archive_and_similarity(
             )
 
 
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Bootstrap ProjectSynapse workspace and core staff accounts."
+    )
+    parser.add_argument(
+        "--with-dummies",
+        action="store_true",
+        default=False,
+        help=(
+            "Also seed dummy staff (hira.nadeem@example.edu, sana.mir@example.edu), "
+            "dummy students/teams, and archive demo proposals."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
+    args = _parse_args()
     with SessionLocal() as session:
-        seed_demo(session)
+        seed_demo(session, with_dummies=args.with_dummies)

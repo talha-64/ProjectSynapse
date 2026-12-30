@@ -147,6 +147,7 @@ class TeamService:
         team: Team,
         workspace: Workspace,
         current_user_id: str | None = None,
+        allow_upload_without_supervisor: bool = False,
     ) -> TeamResponse:
         user_ids = {m.user_id for m in team.members if m.user_id}
         if team.supervisor_user_id:
@@ -213,18 +214,31 @@ class TeamService:
             min_team_size=workspace.min_team_size,
             max_team_size=workspace.max_team_size,
             can_invite_more=len(accepted_members) < workspace.max_team_size,
-            upload_unlocked=team.supervisor_user_id is not None,
+            upload_unlocked=(
+                team.supervisor_user_id is not None or allow_upload_without_supervisor
+            ),
             members=member_items,
             created_at=team.created_at,
         )
 
     @classmethod
     def get_my_overview(
-        cls, db: Session, *, workspace: Workspace, user: User
+        cls,
+        db: Session,
+        *,
+        workspace: Workspace,
+        user: User,
+        allow_upload_without_supervisor: bool = False,
     ) -> MyTeamOverviewResponse:
         active_team = cls.get_user_active_team(db, workspace.id, user.id)
         team_resp = (
-            cls.serialize_team(db, active_team, workspace, current_user_id=user.id)
+            cls.serialize_team(
+                db,
+                active_team,
+                workspace,
+                current_user_id=user.id,
+                allow_upload_without_supervisor=allow_upload_without_supervisor,
+            )
             if active_team
             else None
         )
@@ -233,6 +247,7 @@ class TeamService:
             min_team_size=workspace.min_team_size,
             max_team_size=workspace.max_team_size,
             max_upload_size_mb=workspace.max_upload_size_mb,
+            allow_upload_without_supervisor=allow_upload_without_supervisor,
         )
 
     @classmethod

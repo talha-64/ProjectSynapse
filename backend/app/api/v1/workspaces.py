@@ -59,10 +59,15 @@ def switch_workspace(
 def get_current_workspace(
     ctx: WorkspaceContext = Depends(get_current_workspace_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> WorkspaceSummaryLite:
     """Return active workspace metadata and caller's assigned role."""
     rbac = WorkspaceService.build_rbac_response(
-        db, workspace=ctx.workspace, role=ctx.role, is_convener=ctx.is_convener
+        db,
+        workspace=ctx.workspace,
+        role=ctx.role,
+        is_convener=ctx.is_convener,
+        allow_upload_without_supervisor=settings.is_supervisor_upload_gate_bypassed,
     )
     return rbac.workspace
 
@@ -71,10 +76,15 @@ def get_current_workspace(
 def get_current_workspace_rbac(
     ctx: WorkspaceContext = Depends(get_current_workspace_context),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> WorkspaceRBACResponse:
     """Return canonical 7-row role permissions matrix and tenant configuration."""
     return WorkspaceService.build_rbac_response(
-        db, workspace=ctx.workspace, role=ctx.role, is_convener=ctx.is_convener
+        db,
+        workspace=ctx.workspace,
+        role=ctx.role,
+        is_convener=ctx.is_convener,
+        allow_upload_without_supervisor=settings.is_supervisor_upload_gate_bypassed,
     )
 
 

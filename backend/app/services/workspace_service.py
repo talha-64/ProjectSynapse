@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.security import (
     RBAC_MATRIX_SPEC,
     RBAC_SCOPE_RULES,
@@ -75,8 +75,14 @@ class WorkspaceService:
         *,
         is_convener: bool = False,
         registration_id: str | None = None,
+        allow_upload_without_supervisor: bool | None = None,
     ) -> WorkspaceSummaryLite:
         effective_convener = bool(role == WorkspaceRole.FACULTY_EVALUATOR and is_convener)
+        bypass_flag = (
+            allow_upload_without_supervisor
+            if allow_upload_without_supervisor is not None
+            else get_settings().is_supervisor_upload_gate_bypassed
+        )
         return WorkspaceSummaryLite(
             id=workspace.id,
             slug=workspace.slug,
@@ -91,6 +97,7 @@ class WorkspaceService:
             min_similarity_score_pct=workspace.min_similarity_score_pct,
             min_team_size=workspace.min_team_size,
             max_team_size=workspace.max_team_size,
+            allow_upload_without_supervisor=bypass_flag,
         )
 
     @classmethod
@@ -189,6 +196,7 @@ class WorkspaceService:
         role: WorkspaceRole,
         is_convener: bool = False,
         registration_id: str | None = None,
+        allow_upload_without_supervisor: bool | None = None,
     ) -> WorkspaceRBACResponse:
         counts = cls._count_proposals_by_slug(db, [workspace.slug])
         summary = cls.to_summary(
@@ -197,6 +205,7 @@ class WorkspaceService:
             counts.get(workspace.slug, 0),
             is_convener=is_convener,
             registration_id=registration_id,
+            allow_upload_without_supervisor=allow_upload_without_supervisor,
         )
         permissions = [
             RolePermissionRow(

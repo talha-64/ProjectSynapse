@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "synapse-local-hash-v1"
     EMBEDDING_DIMENSION: int = Field(default=384, ge=64, le=3072)
     SIMILARITY_TOP_K: int = Field(default=20, ge=1, le=100)
+    SIMILARITY_AUTO_REFRESH_LIMIT: int = Field(default=20, ge=0, le=200)
+
+    # Neo4j Knowledge Graph & Lineage (Feature Slice 3)
+    NEO4J_ENABLED: bool = False
+    NEO4J_URI: str = "bolt://localhost:7687"
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: str = "synapse_neo4j_dev"
+    NEO4J_DATABASE: str = "neo4j"
+    NEO4J_TIMEOUT_SECONDS: float = Field(default=5.0, ge=1.0, le=30.0)
 
     # Auth & Security Gateway
     JWT_SECRET_KEY: str = "dev-insecure-change-me-in-production-min-32-bytes"
@@ -58,6 +67,8 @@ class Settings(BaseSettings):
 
     # Strictly gated dev-header fallback (ONLY honored when APP_ENV=development AND True)
     ALLOW_DEV_HEADER_AUTH: bool = False
+    # TEMPORARY TEST BYPASS (local dev only — REVERT TO False before showcase/production)
+    ALLOW_UPLOAD_WITHOUT_SUPERVISOR: bool = True
 
     # Workspace & Upload Defaults (aligned with Figma 21:104)
     DEFAULT_WORKSPACE_SLUG: str = "default-university"
@@ -81,6 +92,11 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+    @property
+    def is_supervisor_upload_gate_bypassed(self) -> bool:
+        """Never bypass the supervisor upload gate in production."""
+        return self.APP_ENV != "production" and self.ALLOW_UPLOAD_WITHOUT_SUPERVISOR
 
 
 @lru_cache(maxsize=1)

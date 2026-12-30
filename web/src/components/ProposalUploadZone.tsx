@@ -13,6 +13,7 @@ export interface UploadGateState {
   isLocked: boolean;
   teamCreated: boolean;
   supervisorAssigned: boolean;
+  supervisorGateBypassed?: boolean;
   cohortLabel?: string;
   statusLabel?: string;
 }
@@ -156,19 +157,33 @@ export function ProposalUploadZone({
 
             <li className="flex items-center justify-between gap-[8px]">
               <span className="flex items-center gap-[6px] text-[#111827]">
-                {uploadGate.supervisorAssigned ? (
-                  <CheckCircle2 strokeWidth={1.5} className="h-[14px] w-[14px] text-[#065f46]" />
+                {uploadGate.supervisorAssigned ||
+                uploadGate.supervisorGateBypassed ? (
+                  <CheckCircle2
+                    strokeWidth={1.5}
+                    className="h-[14px] w-[14px] text-[#065f46]"
+                  />
                 ) : (
-                  <Clock strokeWidth={1.5} className="h-[14px] w-[14px] text-[#92400e]" />
+                  <Clock
+                    strokeWidth={1.5}
+                    className="h-[14px] w-[14px] text-[#92400e]"
+                  />
                 )}
                 <span>Supervisor assigned by Convener/Admin</span>
               </span>
               <span
                 className={`text-[11px] font-semibold ${
-                  uploadGate.supervisorAssigned ? "text-[#065f46]" : "text-[#92400e]"
+                  uploadGate.supervisorAssigned ||
+                  uploadGate.supervisorGateBypassed
+                    ? "text-[#065f46]"
+                    : "text-[#92400e]"
                 }`}
               >
-                {uploadGate.supervisorAssigned ? "Done" : "Pending"}
+                {uploadGate.supervisorAssigned
+                  ? "Done"
+                  : uploadGate.supervisorGateBypassed
+                    ? "Bypassed (test mode)"
+                    : "Pending"}
               </span>
             </li>
 
@@ -197,6 +212,27 @@ export function ProposalUploadZone({
           Upload FYP proposals and track DNA extraction.
         </p>
       </div>
+
+      {uploadGate?.supervisorGateBypassed && (
+        <div
+          role="status"
+          data-testid="supervisor-gate-bypass-notice"
+          className="flex items-start gap-[8px] rounded-[6px] border border-[#fde68a] bg-[#fffbeb] px-[12px] py-[8px] text-[12px] leading-[18px] text-[#92400e]"
+        >
+          <Clock
+            aria-hidden="true"
+            strokeWidth={1.5}
+            className="mt-[2px] h-[14px] w-[14px] shrink-0"
+          />
+          <span>
+            <strong className="font-semibold">
+              Test mode: supervisor gate bypassed.
+            </strong>{" "}
+            Your team does not have a supervisor assigned yet, but uploads are
+            temporarily unlocked for end-to-end testing.
+          </span>
+        </div>
+      )}
 
       <div className="flex w-full flex-col gap-[8px]">
         <div

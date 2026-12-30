@@ -11,6 +11,7 @@ export async function ingestProposal(file: File): Promise<ProposalDetail> {
   const response = await apiFetch("/api/v1/proposals/ingest", {
     method: "POST",
     body: formData,
+    timeoutMs: 90000,
   });
 
   if (!response.ok) {

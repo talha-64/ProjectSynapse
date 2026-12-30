@@ -75,7 +75,7 @@ async def ingest_proposal(
                     ),
                 },
             )
-        if team.supervisor_user_id is None:
+        if team.supervisor_user_id is None and not settings.is_supervisor_upload_gate_bypassed:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={

@@ -25,6 +25,7 @@ from app.services.document_parser import (
     compute_sha256,
 )
 from app.services.embedding_service import EmbeddingService
+from app.services.graph_service import GraphService
 from app.services.similarity_service import SimilarityService
 from app.services.storage import (
     ObjectStorageService,
@@ -325,10 +326,10 @@ class ProposalIngestionService:
             db.refresh(proposal)
 
             # Step 5 (Non-fatal): Generate section embeddings & initial similarity run.
+            workspace = db.execute(
+                select(Workspace).where(Workspace.slug == tenant_id)
+            ).scalar_one_or_none()
             try:
-                workspace = db.execute(
-                    select(Workspace).where(Workspace.slug == tenant_id)
-                ).scalar_one_or_none()
                 if workspace is not None:
                     EmbeddingService.embed_proposal(
                         db,
@@ -344,6 +345,12 @@ class ProposalIngestionService:
                         settings=self.settings,
                         ensure_embeddings=False,
                     )
+                    SimilarityService.refresh_affected_proposals_for_new_submission(
+                        db,
+                        workspace=workspace,
+                        new_proposal=proposal,
+                        settings=self.settings,
+                    )
                     db.commit()
             except Exception as exc:  # noqa: BLE001
                 db.rollback()
@@ -351,6 +358,16 @@ class ProposalIngestionService:
                     "Non-fatal embedding/similarity error for proposal %s: %s",
                     proposal.id,
                     exc,
+                )
+
+            # Step 6 (Non-fatal): Project Proposal/Team/Domain/TechStack into Neo4j if enabled.
+            if workspace is not None:
+                GraphService.sync_proposal_nonfatal(
+                    db,
+                    workspace_id=workspace.id,
+                    proposal=proposal,
+                    dna=dna,
+                    settings=self.settings,
                 )
 
             return proposal

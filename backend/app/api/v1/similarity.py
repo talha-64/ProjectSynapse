@@ -100,6 +100,7 @@ def update_match_verdict(
     ctx: WorkspaceContext = Depends(
         require_roles(WorkspaceRole.FACULTY_EVALUATOR, WorkspaceRole.TENANT_ADMIN)
     ),
+    settings: Settings = Depends(get_settings),
 ) -> SimilarityMatchResponse:
     """Persist an evaluator or admin verdict on a similarity match and record AuditEvent."""
     updated = SimilarityService.update_match_verdict(
@@ -109,6 +110,7 @@ def update_match_verdict(
         actor=ctx.user,
         assessment=payload.assessment,
         verdict_note=payload.verdict_note,
+        settings=settings,
     )
     if updated is None:
         raise HTTPException(

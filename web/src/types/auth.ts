@@ -50,6 +50,7 @@ export interface WorkspaceSummary {
   min_similarity_score_pct: number;
   min_team_size: number;
   max_team_size: number;
+  allow_upload_without_supervisor?: boolean;
 }
 
 export interface AuthTokenResponse {
@@ -154,6 +155,7 @@ export interface MyTeamOverview {
   min_team_size: number;
   max_team_size: number;
   max_upload_size_mb: number;
+  allow_upload_without_supervisor?: boolean;
 }
 
 export interface AssignedStudentItem {

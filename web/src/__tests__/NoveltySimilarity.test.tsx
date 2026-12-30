@@ -303,4 +303,43 @@ describe("NoveltySimilarityView & CalibrationPanel (Feature Slice 2)", () => {
     ).toBeInTheDocument();
     expect(onApplied).toHaveBeenCalledWith(5);
   });
+
+  it("displays Auto-updated after new submission indicator and timestamp when auto_refreshed is true", async () => {
+    mockFetchProposalSimilarity.mockResolvedValue({
+      ...SAMPLE_REPORT,
+      auto_refreshed: true,
+      updated_at: "2026-12-29T18:45:00Z",
+    });
+
+    render(
+      <NoveltySimilarityView
+        selectedProposal={null}
+        proposals={[
+          {
+            id: "prop-1",
+            tenant_id: "default-university",
+            uploaded_by: "u-1",
+            original_filename: "synapse.pdf",
+            content_type: "application/pdf",
+            file_size_bytes: 1024,
+            sha256_hash: "abc",
+            status: "DNA_EXTRACTED",
+            error_message: null,
+            page_count: 10,
+            title: "Project Synapse",
+            domain: "Natural Language Processing",
+            created_at: "2026-12-29T00:00:00Z",
+            updated_at: "2026-12-29T18:45:00Z",
+          },
+        ]}
+      />
+    );
+
+    expect(
+      await screen.findByText(/Auto-updated after new submission/i)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("similarity-freshness-bar")).toHaveTextContent(
+      /Updated /i
+    );
+  });
 });

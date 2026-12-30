@@ -284,12 +284,22 @@ export function App() {
   const maxUploadSizeMb = activeWorkspace?.max_upload_size_mb ?? 50;
 
   // Hard Supervisor Upload Gate state for students (Figma 106:1537)
+  const allowSupervisorBypass = Boolean(
+    activeWorkspace?.allow_upload_without_supervisor ||
+      teamOverview?.allow_upload_without_supervisor
+  );
+  const supervisorGateBypassed = Boolean(
+    !teamOverview?.team?.supervisor_user_id && allowSupervisorBypass
+  );
   const studentUploadGate: UploadGateState | null =
     activeRole === "student_submitter"
       ? {
-          isLocked: !teamOverview?.team?.upload_unlocked,
+          isLocked:
+            !teamOverview?.team ||
+            (!teamOverview.team.upload_unlocked && !allowSupervisorBypass),
           teamCreated: Boolean(teamOverview?.team),
           supervisorAssigned: Boolean(teamOverview?.team?.supervisor_user_id),
+          supervisorGateBypassed,
           cohortLabel: teamOverview?.team?.cohort,
           statusLabel: teamOverview?.team
             ? teamOverview.team.status.replace("_", " ")

@@ -68,6 +68,8 @@ export interface SimilarityReport {
   candidate_count: number;
   is_stale: boolean;
   created_at: string | null;
+  updated_at?: string | null;
+  auto_refreshed?: boolean;
   matches: SimilarityMatchItem[];
 }
 

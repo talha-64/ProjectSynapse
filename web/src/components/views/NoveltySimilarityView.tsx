@@ -122,6 +122,10 @@ export function NoveltySimilarityView({
   const isAdmin = role === "tenant_admin";
 
   const activeProposalId = selectedProposal?.id ?? proposals[0]?.id ?? null;
+  const proposalsFingerprint = useMemo(
+    () => proposals.map((p) => `${p.id}:${p.updated_at}`).join("|"),
+    [proposals]
+  );
 
   const [report, setReport] = useState<SimilarityReport | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -175,7 +179,7 @@ export function NoveltySimilarityView({
       setReport(null);
       setSelectedMatchId(null);
     }
-  }, [activeProposalId, activeWorkspace?.id, loadReport]);
+  }, [activeProposalId, activeWorkspace?.id, proposalsFingerprint, loadReport]);
 
   const handleRunSimilarity = async () => {
     if (!activeProposalId) return;
@@ -294,6 +298,19 @@ export function NoveltySimilarityView({
     return parts.length > 0 ? parts.join(" · ") : null;
   }, [report]);
 
+  const reportUpdatedLabel = useMemo(() => {
+    const raw = report?.updated_at ?? report?.created_at;
+    if (!raw) return null;
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return parsed.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }, [report?.updated_at, report?.created_at]);
+
   return (
     <section
       aria-label="Novelty & Similarity"
@@ -323,6 +340,23 @@ export function NoveltySimilarityView({
               >
                 {sharedAttribution}
               </p>
+            )}
+            {report && (report.auto_refreshed || reportUpdatedLabel) && (
+              <div
+                data-testid="similarity-freshness-bar"
+                className="mt-[6px] flex flex-wrap items-center gap-[8px] text-[11px] text-[#4b5563]"
+              >
+                {report.auto_refreshed && (
+                  <span className="rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[6px] py-[1px] font-medium text-[#0f766e]">
+                    Auto-updated after new submission
+                  </span>
+                )}
+                {reportUpdatedLabel && (
+                  <span className="tabular-nums">
+                    Updated {reportUpdatedLabel}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 

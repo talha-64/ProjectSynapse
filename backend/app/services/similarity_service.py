@@ -32,6 +32,7 @@ from app.schemas.similarity import (
     SnippetComparison,
 )
 from app.services.embedding_service import EmbeddingService, cosine_similarity
+from app.services.graph_service import GraphService
 
 _RUN_LOCKS_GUARD = threading.Lock()
 _PROPOSAL_RUN_LOCKS: dict[str, threading.RLock] = defaultdict(threading.RLock)
@@ -95,6 +96,10 @@ def _get_proposal_lock(proposal_id: str) -> threading.RLock:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def _jaccard_similarity(items_a: list[str], items_b: list[str]) -> float:
@@ -642,6 +647,104 @@ class SimilarityService:
             return run
 
     @staticmethod
+    def refresh_affected_proposals_for_new_submission(
+        db: Session,
+        *,
+        workspace: Workspace,
+        new_proposal: Proposal,
+        settings: Settings,
+    ) -> int:
+        """Incrementally refresh top-K affected existing proposals in the same workspace.
+
+        Bounded by `settings.SIMILARITY_AUTO_REFRESH_LIMIT`, strictly tenant-scoped,
+        protected by per-proposal RLocks inside `run_similarity_for_proposal`, and
+        preserves all existing manual evaluator verdicts.
+        """
+        limit = settings.SIMILARITY_AUTO_REFRESH_LIMIT
+        if limit <= 0:
+            return 0
+
+        new_full_emb = db.execute(
+            select(ProposalEmbedding.embedding).where(
+                ProposalEmbedding.workspace_id == workspace.id,
+                ProposalEmbedding.proposal_id == new_proposal.id,
+                ProposalEmbedding.section_key == "full",
+            )
+        ).scalar_one_or_none()
+        if new_full_emb is None:
+            return 0
+
+        # 1) Top-K pgvector/cosine neighbors in the same workspace
+        neighbor_candidates = SimilarityService._retrieve_candidates(
+            db,
+            workspace_id=workspace.id,
+            source_proposal_id=new_proposal.id,
+            source_full_vec=list(new_full_emb),
+            top_k=limit,
+        )
+        ordered_ids: list[str] = []
+        seen: set[str] = {new_proposal.id}
+        for candidate_id, _ in neighbor_candidates:
+            if candidate_id not in seen:
+                seen.add(candidate_id)
+                ordered_ids.append(candidate_id)
+
+        # 2) Any existing matches in this workspace that already reference new_proposal
+        if len(ordered_ids) < limit:
+            existing_ref_ids = (
+                db.execute(
+                    select(SimilarityMatch.source_proposal_id)
+                    .where(
+                        SimilarityMatch.workspace_id == workspace.id,
+                        SimilarityMatch.target_proposal_id == new_proposal.id,
+                    )
+                    .distinct()
+                    .limit(limit)
+                )
+                .scalars()
+                .all()
+            )
+            for ref_id in existing_ref_ids:
+                if ref_id not in seen and len(ordered_ids) < limit:
+                    seen.add(ref_id)
+                    ordered_ids.append(ref_id)
+
+        if not ordered_ids:
+            return 0
+
+        affected_rows = (
+            db.execute(
+                select(Proposal).where(
+                    Proposal.id.in_(ordered_ids),
+                    Proposal.tenant_id == workspace.slug,
+                    Proposal.status == ProposalStatus.DNA_EXTRACTED,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        affected_by_id = {p.id: p for p in affected_rows}
+
+        refreshed = 0
+        for pid in ordered_ids:
+            target_prop = affected_by_id.get(pid)
+            if target_prop is None:
+                continue
+            try:
+                with db.begin_nested():
+                    SimilarityService.run_similarity_for_proposal(
+                        db,
+                        workspace=workspace,
+                        proposal=target_prop,
+                        settings=settings,
+                        ensure_embeddings=False,
+                    )
+                refreshed += 1
+            except Exception:  # noqa: BLE001
+                continue
+        return refreshed
+
+    @staticmethod
     def get_latest_report(
         db: Session,
         *,
@@ -726,6 +829,15 @@ class SimilarityService:
                 min_similarity_score_pct=workspace.min_similarity_score_pct,
             )
 
+        run_count = int(
+            db.execute(
+                select(func.count(SimilarityRun.id)).where(
+                    SimilarityRun.workspace_id == workspace.id,
+                    SimilarityRun.source_proposal_id == proposal.id,
+                )
+            ).scalar_one()
+        )
+
         match_rows = (
             db.execute(
                 select(SimilarityMatch)
@@ -745,6 +857,8 @@ class SimilarityService:
             team_id=proposal.team_id,
             team_name=team_name,
             supervisor_name=supervisor_name,
+            source_created_at=proposal.created_at,
+            run_count=run_count,
             run=run,
             match_rows=match_rows,
         )
@@ -761,6 +875,8 @@ class SimilarityService:
         team_id: str | None = None,
         team_name: str | None = None,
         supervisor_name: str | None = None,
+        source_created_at: datetime | None = None,
+        run_count: int = 1,
         run: SimilarityRun,
         match_rows: list[SimilarityMatch],
     ) -> SimilarityReportResponse:
@@ -843,6 +959,16 @@ class SimilarityService:
                 )
             )
 
+        has_newer_target = bool(
+            source_created_at is not None
+            and any(
+                tp.created_at is not None
+                and _as_utc(tp.created_at) > _as_utc(source_created_at)
+                for tp in target_proposals.values()
+            )
+        )
+        auto_refreshed = run_count > 1 or has_newer_target
+
         return SimilarityReportResponse(
             proposal_id=proposal_id,
             proposal_title=proposal_title,
@@ -862,6 +988,8 @@ class SimilarityService:
             candidate_count=run.candidate_count,
             is_stale=run.is_stale,
             created_at=run.created_at,
+            updated_at=run.created_at,
+            auto_refreshed=auto_refreshed,
             matches=serialized_matches,
         )
 
@@ -874,6 +1002,7 @@ class SimilarityService:
         actor: User,
         assessment: str,
         verdict_note: str | None,
+        settings: Settings | None = None,
     ) -> SimilarityMatchResponse | None:
         match = db.execute(
             select(SimilarityMatch).where(
@@ -908,6 +1037,16 @@ class SimilarityService:
         )
         db.commit()
         db.refresh(match)
+
+        # Non-fatal Neo4j :EVOLVED_FROM upsert/delete
+        if settings is not None:
+            GraphService.sync_verdict_lineage_nonfatal(
+                db,
+                workspace_id=workspace.id,
+                match=match,
+                decided_by_name=actor.full_name,
+                settings=settings,
+            )
 
         t_prop = db.execute(
             select(Proposal).where(Proposal.id == match.target_proposal_id)
