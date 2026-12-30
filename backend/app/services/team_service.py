@@ -4,7 +4,7 @@ import re
 import secrets
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.audit import AuditEvent
@@ -61,6 +61,29 @@ class TeamError(ValueError):
 
 class TeamService:
     """Manages student-owned teams, workspace join codes, and lifecycle transitions."""
+
+    @staticmethod
+    def _allocate_next_group_number(
+        db: Session, workspace_id: str, cohort: str
+    ) -> int:
+        """Allocate the next immutable sequential group number per (workspace_id, cohort).
+
+        Locks the parent Workspace row on PostgreSQL so concurrent team creations
+        within the same workspace never race on the first or subsequent group numbers.
+        """
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            db.execute(
+                select(Workspace.id)
+                .where(Workspace.id == workspace_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+        current_max = db.execute(
+            select(func.max(Team.group_number)).where(
+                Team.workspace_id == workspace_id,
+                Team.cohort == cohort,
+            )
+        ).scalar()
+        return int(current_max or 0) + 1
 
     @staticmethod
     def generate_unique_join_code(db: Session, workspace_id: str) -> str:
@@ -202,6 +225,8 @@ class TeamService:
             workspace_id=team.workspace_id,
             team_name=team.team_name,
             cohort=team.cohort,
+            group_number=team.group_number,
+            group_label=f"Group {team.group_number}",
             lead_user_id=team.lead_user_id,
             supervisor_user_id=team.supervisor_user_id,
             supervisor_name=supervisor_name,
@@ -248,6 +273,7 @@ class TeamService:
             max_team_size=workspace.max_team_size,
             max_upload_size_mb=workspace.max_upload_size_mb,
             allow_upload_without_supervisor=allow_upload_without_supervisor,
+            active_fyp_tenure=workspace.active_fyp_tenure,
         )
 
     @classmethod
@@ -268,11 +294,15 @@ class TeamService:
             )
 
         now = _utcnow()
+        # Authoritatively stamp workspace's admin-managed active FYP tenure; ignore client cohort.
+        active_tenure = (workspace.active_fyp_tenure or "Fall 2026").strip()
+        group_number = cls._allocate_next_group_number(db, workspace.id, active_tenure)
         code = cls.generate_unique_join_code(db, workspace.id)
         team = Team(
             workspace_id=workspace.id,
             team_name=payload.team_name.strip(),
-            cohort=payload.cohort.strip(),
+            cohort=active_tenure,
+            group_number=group_number,
             lead_user_id=user.id,
             supervisor_user_id=None,
             join_code=code,
@@ -303,7 +333,12 @@ class TeamService:
                 action="team_created",
                 target_type="team",
                 target_id=team.id,
-                metadata_json={"team_name": team.team_name, "cohort": team.cohort},
+                metadata_json={
+                    "team_name": team.team_name,
+                    "cohort": team.cohort,
+                    "group_number": team.group_number,
+                    "group_label": f"Group {team.group_number}",
+                },
             )
         )
         db.commit()
@@ -547,6 +582,8 @@ class TeamService:
                         registration_id=m.registration_id,
                         team_id=t_resp.id,
                         team_name=t_resp.team_name,
+                        team_group_number=t_resp.group_number,
+                        team_group_label=t_resp.group_label,
                         team_status=t_resp.status,
                         role_in_team=m.role_in_team,
                     )

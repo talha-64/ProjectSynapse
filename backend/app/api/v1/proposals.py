@@ -12,11 +12,13 @@ from app.core.deps import (
     get_document_parser,
     get_storage_service,
     require_permission,
+    require_roles,
 )
 from app.db.session import get_db
 from app.models.auth import WorkspaceRole
 from app.models.team import Team
 from app.schemas.proposal import (
+    ProposalDeleteResponse,
     ProposalDetailResponse,
     ProposalListResponse,
     ProposalStatus,
@@ -191,3 +193,36 @@ def list_proposals(
         limit=limit,
         offset=offset,
     )
+
+
+@router.delete(
+    "/{proposal_id}",
+    response_model=ProposalDeleteResponse,
+)
+def delete_proposal(
+    proposal_id: str,
+    reason: str | None = Query(default=None, max_length=500),
+    db: Session = Depends(get_db),
+    ctx: WorkspaceContext = Depends(
+        require_roles(WorkspaceRole.TENANT_ADMIN, WorkspaceRole.FACULTY_EVALUATOR)
+    ),
+    settings: Settings = Depends(get_settings),
+    storage: ObjectStorageService = Depends(get_storage_service),
+) -> ProposalDeleteResponse:
+    """Delete a proposal and cascade DNA/embeddings/similarity/MinIO/Neo4j (Admin & Evaluator)."""
+    result = ProposalIngestionService.delete_proposal(
+        db,
+        workspace=ctx.workspace,
+        actor=ctx.user,
+        actor_role=ctx.role,
+        proposal_id=proposal_id,
+        storage=storage,
+        settings=settings,
+        reason=reason,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Proposal '{proposal_id}' not found.",
+        )
+    return result

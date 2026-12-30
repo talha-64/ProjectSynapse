@@ -127,11 +127,12 @@ def update_match_verdict(
 def get_workspace_calibration(
     db: Session = Depends(get_db),
     ctx: WorkspaceContext = Depends(get_current_workspace_context),
+    settings: Settings = Depends(get_settings),
 ) -> CalibrationConfigResponse:
-    """Return active and draft 5-factor calibration weights for the current workspace."""
+    """Return active and draft 10-factor calibration weights for the current workspace."""
     cfg = SimilarityService.get_or_create_calibration(db, ctx.workspace.id)
     db.commit()
-    return SimilarityService.serialize_calibration(db, cfg)
+    return SimilarityService.serialize_calibration(db, cfg, settings=settings)
 
 
 @router.patch(
@@ -144,14 +145,22 @@ def update_workspace_calibration_draft(
     ctx: WorkspaceContext = Depends(
         require_roles(WorkspaceRole.FACULTY_EVALUATOR, WorkspaceRole.TENANT_ADMIN)
     ),
+    settings: Settings = Depends(get_settings),
 ) -> CalibrationConfigResponse:
-    """Save validated 5-factor draft weights (sum=100%, graph_lineage=0%) and set replay_pending."""
-    return SimilarityService.update_calibration_draft(
-        db,
-        workspace=ctx.workspace,
-        actor=ctx.user,
-        weights=payload,
-    )
+    """Save validated 10-factor draft weights (sum=100%) and set replay_pending."""
+    try:
+        return SimilarityService.update_calibration_draft(
+            db,
+            workspace=ctx.workspace,
+            actor=ctx.user,
+            weights=payload,
+            settings=settings,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(
@@ -166,9 +175,15 @@ def apply_workspace_calibration(
     settings: Settings = Depends(get_settings),
 ) -> CalibrationApplyResponse:
     """Promote draft weights to active, replay workspace similarity scores, and clear pending."""
-    return SimilarityService.apply_calibration_and_replay(
-        db,
-        workspace=ctx.workspace,
-        actor=ctx.user,
-        settings=settings,
-    )
+    try:
+        return SimilarityService.apply_calibration_and_replay(
+            db,
+            workspace=ctx.workspace,
+            actor=ctx.user,
+            settings=settings,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc

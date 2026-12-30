@@ -101,6 +101,7 @@ def update_current_workspace_settings(
             workspace=ctx.workspace,
             role=ctx.role,
             payload=payload,
+            actor=ctx.user,
         )
     except WorkspaceAccessError as exc:
         raise HTTPException(

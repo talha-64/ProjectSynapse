@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
   CheckCircle2,
   GitBranch,
   Lock,
@@ -27,6 +29,7 @@ interface NoveltySimilarityViewProps {
   proposals?: ProposalSummary[];
   defaultThresholdPct?: number;
   onSelectProposal?: (proposalId: string) => void;
+  onOpenProposalDna?: (proposalId: string) => void;
   onNavigate?: (route: WorkspaceRouteId) => void;
 }
 
@@ -107,21 +110,222 @@ function HighlightedExcerpt({
   );
 }
 
+interface FactorDisplayItem {
+  key:
+    | "semantic"
+    | "problem_statement"
+    | "proposed_solution"
+    | "objectives"
+    | "research_questions"
+    | "key_features"
+    | "architecture"
+    | "tech_stack"
+    | "datasets_inputs"
+    | "graph_lineage";
+  label: string;
+  cluster: "Idea & Scope" | "Design & Build" | "Lineage";
+  score: number | null;
+}
+
+function buildFactorDisplayItems(
+  match: SimilarityMatchItem
+): FactorDisplayItem[] {
+  const fs = match.factor_scores;
+  return [
+    {
+      key: "semantic",
+      label: "Semantic DNA",
+      cluster: "Idea & Scope",
+      score: fs?.semantic ?? match.semantic_score,
+    },
+    {
+      key: "problem_statement",
+      label: "Problem Statement",
+      cluster: "Idea & Scope",
+      score: fs !== undefined ? fs.problem_statement : match.problem_score,
+    },
+    {
+      key: "proposed_solution",
+      label: "Proposed Solution",
+      cluster: "Idea & Scope",
+      score: fs !== undefined ? fs.proposed_solution : match.problem_score,
+    },
+    {
+      key: "objectives",
+      label: "Objectives",
+      cluster: "Idea & Scope",
+      score: fs?.objectives ?? null,
+    },
+    {
+      key: "research_questions",
+      label: "Research Questions",
+      cluster: "Idea & Scope",
+      score: fs?.research_questions ?? null,
+    },
+    {
+      key: "key_features",
+      label: "Key Features",
+      cluster: "Design & Build",
+      score: fs?.key_features ?? null,
+    },
+    {
+      key: "architecture",
+      label: "Architecture",
+      cluster: "Design & Build",
+      score: fs !== undefined ? fs.architecture : match.architecture_score,
+    },
+    {
+      key: "tech_stack",
+      label: "Tech Stack",
+      cluster: "Design & Build",
+      score: fs !== undefined ? fs.tech_stack : match.tech_stack_score,
+    },
+    {
+      key: "datasets_inputs",
+      label: "Datasets & Inputs",
+      cluster: "Design & Build",
+      score: fs?.datasets_inputs ?? null,
+    },
+    {
+      key: "graph_lineage",
+      label: "Graph Lineage",
+      cluster: "Lineage",
+      score:
+        fs !== undefined
+          ? fs.graph_lineage
+          : match.graph_lineage_score > 0
+            ? match.graph_lineage_score
+            : null,
+    },
+  ];
+}
+
+function buildPlainEnglishSummary(
+  report: SimilarityReport,
+  match: SimilarityMatchItem,
+  factors: FactorDisplayItem[],
+  minThresholdPct: number
+): {
+  takeaway: string;
+  overlaps: string[];
+  differs: string[];
+  isSemanticRetained: boolean;
+} {
+  const compositePct = Number((match.composite_score * 100).toFixed(1));
+  const distinctPct = Number(Math.max(0, 100 - compositePct).toFixed(1));
+  const semanticPct = Math.round(match.semantic_score * 100);
+  const isSemanticRetained = compositePct < minThresholdPct;
+
+  const scored = factors.filter(
+    (f): f is FactorDisplayItem & { score: number } => f.score !== null
+  );
+  const rankedDesc = [...scored].sort((a, b) => b.score - a.score);
+  const rankedAsc = [...scored].sort((a, b) => a.score - b.score);
+
+  const topTwo = rankedDesc.filter((f) => f.score > 0).slice(0, 2);
+  let takeaway: string;
+  if (isSemanticRetained) {
+    takeaway = `${compositePct.toFixed(1)}% composite overlap (${distinctPct.toFixed(1)}% distinct) — surfaced because semantic alignment (${semanticPct}%) meets the ${minThresholdPct}% threshold.`;
+  } else if (topTwo.length >= 2) {
+    takeaway = `${compositePct.toFixed(1)}% composite overlap (${distinctPct.toFixed(1)}% distinct) — strongest alignment in ${topTwo[0].label} (${Math.round(topTwo[0].score * 100)}%) and ${topTwo[1].label} (${Math.round(topTwo[1].score * 100)}%).`;
+  } else if (topTwo.length === 1) {
+    takeaway = `${compositePct.toFixed(1)}% composite overlap (${distinctPct.toFixed(1)}% distinct) — primarily aligned in ${topTwo[0].label} (${Math.round(topTwo[0].score * 100)}%).`;
+  } else {
+    takeaway = `${compositePct.toFixed(1)}% composite overlap (${distinctPct.toFixed(1)}% distinct) with minimal section-level alignment.`;
+  }
+
+  const overlaps: string[] = [];
+  const strongFactors = rankedDesc.filter((f) => f.score >= 0.2).slice(0, 2);
+  if (strongFactors.length > 0) {
+    overlaps.push(
+      `Highest section overlap: ${strongFactors
+        .map((f) => `${f.label} (${Math.round(f.score * 100)}%)`)
+        .join(", ")}.`
+    );
+  } else if (topTwo.length > 0) {
+    overlaps.push(
+      `Moderate signal in ${topTwo
+        .map((f) => `${f.label} (${Math.round(f.score * 100)}%)`)
+        .join(", ")}.`
+    );
+  }
+
+  const sharedTools = match.snippets.shared_tools ?? [];
+  const sharedConcepts = match.snippets.shared_concepts ?? [];
+  if (sharedTools.length > 0) {
+    overlaps.push(`Shared tools: ${sharedTools.slice(0, 4).join(", ")}.`);
+  }
+  if (sharedConcepts.length > 0) {
+    overlaps.push(
+      `Shared domain concepts: ${sharedConcepts.slice(0, 4).join(", ")}.`
+    );
+  } else if (match.snippets.shared_phrases.length > 0 && overlaps.length < 2) {
+    overlaps.push(
+      `Recurring phrases: ${match.snippets.shared_phrases
+        .slice(0, 3)
+        .join(", ")}.`
+    );
+  }
+  if (overlaps.length === 0) {
+    overlaps.push("Low lexical overlap; retained for manual review.");
+  }
+
+  const differs: string[] = [];
+  const lowFactors = rankedAsc.filter((f) => f.score < 0.2).slice(0, 2);
+  if (lowFactors.length > 0) {
+    differs.push(
+      `Distinct framing in ${lowFactors
+        .map((f) => `${f.label} (${Math.round(f.score * 100)}%)`)
+        .join(", ")}.`
+    );
+  }
+  if (
+    report.proposal_domain &&
+    match.target_domain &&
+    report.proposal_domain.toLowerCase() !== match.target_domain.toLowerCase()
+  ) {
+    differs.push(
+      `Different domain focus (${report.proposal_domain} vs. ${match.target_domain}).`
+    );
+  }
+  const missingSections = factors.filter(
+    (f) => f.key !== "graph_lineage" && f.score === null
+  );
+  if (missingSections.length > 0) {
+    differs.push(
+      `Not compared (${missingSections.map((f) => f.label).join(", ")} absent in one proposal).`
+    );
+  }
+  if (differs.length === 0) {
+    differs.push("Closely aligned across all extracted sections.");
+  }
+
+  return { takeaway, overlaps, differs, isSemanticRetained };
+}
+
 export function NoveltySimilarityView({
   selectedProposal,
   proposals = [],
   defaultThresholdPct = 15,
   onSelectProposal,
+  onOpenProposalDna,
   onNavigate,
 }: NoveltySimilarityViewProps) {
   const { activeWorkspace } = useAuth();
   const role = activeWorkspace?.role ?? "student_submitter";
   const isStudent = role === "student_submitter";
+  const canInspectOverlap = !isStudent;
   const isEvaluatorOrAdmin =
     role === "faculty_evaluator" || role === "tenant_admin";
   const isAdmin = role === "tenant_admin";
 
-  const activeProposalId = selectedProposal?.id ?? proposals[0]?.id ?? null;
+  const [overlapOverrideId, setOverlapOverrideId] = useState<string | null>(null);
+  const [previousStack, setPreviousStack] = useState<
+    Array<{ id: string; title: string }>
+  >([]);
+
+  const baseProposalId = selectedProposal?.id ?? proposals[0]?.id ?? null;
+  const activeProposalId = overlapOverrideId ?? baseProposalId;
   const proposalsFingerprint = useMemo(
     () => proposals.map((p) => `${p.id}:${p.updated_at}`).join("|"),
     [proposals]
@@ -318,6 +522,37 @@ export function NoveltySimilarityView({
     >
       <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-[20px]">
         {/* Header Bar */}
+        {previousStack.length > 0 && (
+          <div
+            data-testid="overlap-back-breadcrumb"
+            className="flex flex-wrap items-center justify-between gap-[8px] rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[12px] py-[8px] text-[12px] text-[#0f766e]"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const prev = previousStack[previousStack.length - 1];
+                setPreviousStack((stack) => stack.slice(0, -1));
+                setOverlapOverrideId(
+                  previousStack.length === 1 ? null : prev.id
+                );
+              }}
+              className="inline-flex items-center gap-[6px] font-semibold text-[#0f766e] hover:underline"
+            >
+              <ArrowLeft
+                aria-hidden="true"
+                strokeWidth={1.5}
+                className="h-[14px] w-[14px]"
+              />
+              <span>
+                Back to {previousStack[previousStack.length - 1].title}
+              </span>
+            </button>
+            <span className="text-[11px]">
+              Viewing overlapping workspace proposal
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-col gap-[12px] sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-[12px] font-semibold leading-[18px] text-[#0f766e]">
@@ -692,8 +927,21 @@ export function NoveltySimilarityView({
                     ))}
                   </select>
                 )}
-                <span className="inline-flex h-[30px] items-center rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] text-[12px] font-medium tabular-nums text-[#4b5563]">
-                  Min Score: {minThresholdPct}%
+                <span
+                  title={
+                    report.matches.some(
+                      (m) => m.composite_score * 100 < minThresholdPct
+                    )
+                      ? `Composite threshold is ${minThresholdPct}%. Matches below ${minThresholdPct}% composite are still shown when Semantic DNA similarity is at least ${minThresholdPct}%.`
+                      : `Workspace minimum similarity threshold is ${minThresholdPct}%.`
+                  }
+                  className="inline-flex h-[30px] items-center rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] text-[12px] font-medium tabular-nums text-[#4b5563]"
+                >
+                  {report.matches.some(
+                    (m) => m.composite_score * 100 < minThresholdPct
+                  )
+                    ? `Min Score: ${minThresholdPct}% · Semantic ≥ ${minThresholdPct}% retained`
+                    : `Min Score: ${minThresholdPct}%`}
                 </span>
               </div>
             </div>
@@ -765,7 +1013,15 @@ export function NoveltySimilarityView({
                                 {match.target_cohort}
                               </td>
                               <td className="px-[10px] py-[11px] font-semibold tabular-nums text-[#111827]">
-                                {(match.composite_score * 100).toFixed(1)}%
+                                <span>
+                                  {(match.composite_score * 100).toFixed(1)}%
+                                </span>
+                                {match.composite_score * 100 <
+                                  minThresholdPct && (
+                                  <span className="mt-[2px] block text-[10px] font-medium text-[#0f766e]">
+                                    Semantic-retained
+                                  </span>
+                                )}
                               </td>
                               <td className="px-[10px] py-[11px] tabular-nums text-[#4b5563]">
                                 {match.semantic_score.toFixed(2)}
@@ -792,240 +1048,450 @@ export function NoveltySimilarityView({
               {/* Right: Selected Archive Match Inspector */}
               <div className="flex flex-col rounded-[8px] border border-[#e5e7eb] bg-white lg:col-span-5">
                 {selectedMatch ? (
-                  <>
-                    <div className="border-b border-[#e5e7eb] px-[16px] py-[12px]">
-                      <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#4b5563]">
-                        Selected archive match
-                      </p>
-                      <h3 className="mt-[2px] text-[14px] font-semibold text-[#111827]">
-                        {selectedMatch.target_code} ·{" "}
-                        {selectedMatch.target_title}
-                      </h3>
-                      {selectedMatch.decided_by_name && (
-                        <p className="mt-[2px] text-[11px] text-[#0f766e]">
-                          Verdict recorded by {selectedMatch.decided_by_name}
-                        </p>
-                      )}
-                    </div>
+                  (() => {
+                    const factorItems = buildFactorDisplayItems(selectedMatch);
+                    const summary = buildPlainEnglishSummary(
+                      report,
+                      selectedMatch,
+                      factorItems,
+                      minThresholdPct
+                    );
+                    const badge = assessmentBadge(selectedMatch.assessment);
+                    const clusters: Array<
+                      "Idea & Scope" | "Design & Build" | "Lineage"
+                    > = ["Idea & Scope", "Design & Build", "Lineage"];
+                    const sharedConcepts =
+                      selectedMatch.snippets.shared_concepts ?? [];
+                    const sharedTools =
+                      selectedMatch.snippets.shared_tools ?? [];
+                    const sharedDatasets =
+                      selectedMatch.snippets.shared_datasets ?? [];
+                    const sharedPhrases =
+                      selectedMatch.snippets.shared_phrases ?? [];
+                    const hasAnyTags =
+                      sharedConcepts.length > 0 ||
+                      sharedTools.length > 0 ||
+                      sharedDatasets.length > 0 ||
+                      sharedPhrases.length > 0;
 
-                    {/* 5 Similarity Factor Bars */}
-                    <div className="border-b border-[#e5e7eb] px-[16px] py-[14px]">
-                      <p className="text-[12px] font-semibold text-[#111827]">
-                        Similarity factors
-                      </p>
-                      <div className="mt-[10px] flex flex-col gap-[8px]">
-                        {[
-                          {
-                            label: "Semantic Meaning",
-                            pct: Math.round(selectedMatch.semantic_score * 100),
-                            note: "Full DNA cosine",
-                          },
-                          {
-                            label: "Problem Statement",
-                            pct: Math.round(selectedMatch.problem_score * 100),
-                            note: "Problem & solution cosine",
-                          },
-                          {
-                            label: "Architecture",
-                            pct: Math.round(
-                              selectedMatch.architecture_score * 100
-                            ),
-                            note: "Architecture embedding",
-                          },
-                          {
-                            label: "Tech Stack",
-                            pct: Math.round(
-                              selectedMatch.tech_stack_score * 100
-                            ),
-                            note: "Separate Jaccard overlap",
-                          },
-                          {
-                            label: "Graph Lineage",
-                            pct: 0,
-                            note: "Pending Neo4j (Slice 3)",
-                            locked: true,
-                          },
-                        ].map((factor) => (
-                          <div key={factor.label} className="flex flex-col gap-[3px]">
-                            <div className="flex items-center justify-between text-[12px]">
-                              <span className="flex items-center gap-[5px] font-medium text-[#111827]">
-                                {factor.label}
-                                {factor.locked && (
-                                  <Lock
+                    return (
+                      <>
+                        {/* Inspector Header Pairing */}
+                        <div className="border-b border-[#e5e7eb] px-[16px] py-[12px]">
+                          <div className="flex flex-wrap items-center justify-between gap-[6px]">
+                            <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#4b5563]">
+                              Selected archive match
+                            </p>
+                            <div className="flex items-center gap-[6px]">
+                              {summary.isSemanticRetained && (
+                                <span className="inline-flex rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[6px] py-[1px] text-[10px] font-medium text-[#0f766e]">
+                                  Semantic-retained (&lt;{minThresholdPct}%)
+                                </span>
+                              )}
+                              <span
+                                className={`inline-flex rounded-[4px] px-[7px] py-[2px] text-[11px] font-medium ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                            <h3 className="mt-[4px] text-[14px] font-semibold text-[#111827]">
+                              {selectedMatch.target_code} ·{" "}
+                              {selectedMatch.target_title}
+                            </h3>
+                            {canInspectOverlap && (
+                              <div className="mt-[4px] flex items-center gap-[6px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreviousStack((stack) => [
+                                      ...stack,
+                                      {
+                                        id: report.proposal_id,
+                                        title: report.proposal_title,
+                                      },
+                                    ]);
+                                    setOverlapOverrideId(
+                                      selectedMatch.target_proposal_id
+                                    );
+                                  }}
+                                  className="inline-flex h-[26px] items-center gap-[4px] rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[8px] text-[11px] font-semibold text-[#0f766e] transition hover:bg-[#ccfbf1]"
+                                >
+                                  <span>Inspect Overlap</span>
+                                  <ArrowUpRight
                                     aria-hidden="true"
                                     strokeWidth={1.5}
-                                    className="h-[11px] w-[11px] text-[#4b5563]"
+                                    className="h-[12px] w-[12px]"
                                   />
+                                </button>
+                                {onOpenProposalDna && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenProposalDna(
+                                        selectedMatch.target_proposal_id
+                                      )
+                                    }
+                                    className="inline-flex h-[26px] items-center gap-[4px] rounded-[6px] border border-[#e5e7eb] bg-white px-[8px] text-[11px] font-medium text-[#111827] transition hover:bg-[#fafafa]"
+                                  >
+                                    <span>Open DNA</span>
+                                  </button>
                                 )}
-                              </span>
-                              <span className="tabular-nums text-[#4b5563]">
-                                {factor.locked
-                                  ? "0% · Pending Neo4j (Slice 3)"
-                                  : `${factor.pct}%`}
-                              </span>
-                            </div>
-                            <div className="h-[5px] w-full overflow-hidden rounded-[3px] bg-[#f3f4f6]">
-                              <div
-                                className="h-full rounded-[3px] bg-[#0f766e]"
-                                style={{ width: `${factor.pct}%` }}
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Side-by-Side Text Comparison */}
-                    <div className="border-b border-[#e5e7eb] px-[16px] py-[14px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-[12px] font-semibold text-[#111827]">
-                          Text comparison
-                        </p>
-                        {selectedMatch.snippets.shared_phrases.length > 0 && (
-                          <span className="rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[6px] py-[1px] text-[10px] font-medium text-[#0f766e]">
-                            {selectedMatch.snippets.shared_phrases.length}{" "}
-                            shared phrase(s)
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-[10px] flex flex-col gap-[10px]">
-                        <div>
-                          <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
-                            Problem Statement
-                          </p>
-                          <div className="mt-[4px] grid grid-cols-1 gap-[8px] sm:grid-cols-2">
-                            <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
-                              <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
-                                Current Proposal
-                              </p>
-                              <HighlightedExcerpt
-                                text={
-                                  selectedMatch.snippets.source_problem_excerpt
-                                }
-                                phrases={selectedMatch.snippets.shared_phrases}
-                              />
-                            </div>
-                            <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
-                              <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
-                                Archive Match
-                              </p>
-                              <HighlightedExcerpt
-                                text={
-                                  selectedMatch.snippets.target_problem_excerpt
-                                }
-                                phrases={selectedMatch.snippets.shared_phrases}
-                              />
-                            </div>
-                          </div>
-                        </div>
-
-                        <div>
-                          <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
-                            Proposed Solution
-                          </p>
-                          <div className="mt-[4px] grid grid-cols-1 gap-[8px] sm:grid-cols-2">
-                            <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
-                              <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
-                                Current Proposal
-                              </p>
-                              <HighlightedExcerpt
-                                text={
-                                  selectedMatch.snippets.source_solution_excerpt
-                                }
-                                phrases={selectedMatch.snippets.shared_phrases}
-                              />
-                            </div>
-                            <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
-                              <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
-                                Archive Match
-                              </p>
-                              <HighlightedExcerpt
-                                text={
-                                  selectedMatch.snippets.target_solution_excerpt
-                                }
-                                phrases={selectedMatch.snippets.shared_phrases}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Evaluator Decision Controls (RBAC-Gated) */}
-                    <div className="px-[16px] py-[14px]">
-                      <p className="text-[12px] font-semibold text-[#111827]">
-                        Evaluator decision
-                      </p>
-                      {isEvaluatorOrAdmin ? (
-                        <div className="mt-[8px] flex flex-col gap-[8px]">
-                          <textarea
-                            rows={2}
-                            value={verdictNote}
-                            onChange={(e) => setVerdictNote(e.target.value)}
-                            placeholder="Optional rationale for audit trail..."
-                            aria-label="Verdict rationale note"
-                            className="w-full rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] py-[6px] text-[12px] text-[#111827] placeholder:text-[#9ca3af] focus:border-[#2563eb] focus:outline-none"
-                          />
-                          <div className="flex flex-wrap items-center gap-[8px]">
-                            <button
-                              type="button"
-                              disabled={isSavingVerdict}
-                              onClick={() =>
-                                void handleVerdict("evolved_lineage")
-                              }
-                              className="inline-flex h-[32px] items-center gap-[5px] rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[10px] text-[12px] font-semibold text-[#0f766e] transition hover:bg-[#ccfbf1] disabled:opacity-50"
-                            >
-                              <GitBranch
-                                aria-hidden="true"
-                                strokeWidth={1.5}
-                                className="h-[13px] w-[13px]"
-                              />
-                              <span>Mark as Valid Evolution</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isSavingVerdict}
-                              onClick={() =>
-                                void handleVerdict("duplicate_overlap")
-                              }
-                              className="inline-flex h-[32px] items-center gap-[5px] rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-[10px] text-[12px] font-semibold text-[#991b1b] transition hover:bg-[#fee2e2] disabled:opacity-50"
-                            >
-                              <AlertTriangle
-                                aria-hidden="true"
-                                strokeWidth={1.5}
-                                className="h-[13px] w-[13px]"
-                              />
-                              <span>Flag Duplicate Overlap</span>
-                            </button>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={isSavingVerdict}
-                                onClick={() => void handleVerdict("distinct")}
-                                className="inline-flex h-[32px] items-center rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] text-[12px] font-medium text-[#111827] transition hover:bg-[#fafafa] disabled:opacity-50"
-                              >
-                                Override Verdict
-                              </button>
+                              </div>
                             )}
                           </div>
-                        </div>
-                      ) : (
-                        <div className="mt-[6px] rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] px-[10px] py-[8px] text-[12px] text-[#4b5563]">
-                          {selectedMatch.verdict_note ? (
-                            <p className="text-[#111827]">
-                              {selectedMatch.verdict_note}
-                            </p>
-                          ) : (
-                            <p>
-                              Read-only. Faculty Evaluators and Tenant Admins
-                              record formal overlap or lineage verdicts.
+                          <p className="mt-[2px] text-[11px] text-[#4b5563]">
+                            Comparing {report.proposal_title} vs.{" "}
+                            {selectedMatch.target_title} (
+                            {selectedMatch.target_cohort})
+                          </p>
+                          {selectedMatch.decided_by_name && (
+                            <p className="mt-[4px] text-[11px] text-[#0f766e]">
+                              Verdict recorded by{" "}
+                              {selectedMatch.decided_by_name}
                             </p>
                           )}
                         </div>
-                      )}
-                    </div>
-                  </>
+
+                        {/* Plain-English Overlap Summary */}
+                        <div
+                          data-testid="match-plain-summary"
+                          className="border-b border-[#e5e7eb] bg-[#fafafa] px-[16px] py-[12px]"
+                        >
+                          <p className="text-[12px] font-medium leading-[18px] tabular-nums text-[#111827]">
+                            {summary.takeaway}
+                          </p>
+                          <div className="mt-[10px] grid grid-cols-1 gap-[10px] border-t border-[#e5e7eb] pt-[10px] sm:grid-cols-2">
+                            <div>
+                              <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#0f766e]">
+                                What overlaps
+                              </p>
+                              <ul className="mt-[4px] list-disc space-y-[3px] pl-[14px] text-[11px] leading-[16px] text-[#4b5563]">
+                                {summary.overlaps.map((line, i) => (
+                                  <li key={i}>{line}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div>
+                              <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#4b5563]">
+                                What differs
+                              </p>
+                              <ul className="mt-[4px] list-disc space-y-[3px] pl-[14px] text-[11px] leading-[16px] text-[#4b5563]">
+                                {summary.differs.map((line, i) => (
+                                  <li key={i}>{line}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Grouped 10-Factor Similarity Breakdown */}
+                        <div className="border-b border-[#e5e7eb] px-[16px] py-[14px]">
+                          <div className="flex items-center justify-between">
+                            <p className="text-[12px] font-semibold text-[#111827]">
+                              10-Factor similarity breakdown
+                            </p>
+                            <span className="text-[11px] text-[#4b5563]">
+                              Null-safe renormalization
+                            </span>
+                          </div>
+                          <div className="mt-[10px] divide-y divide-[#e5e7eb]">
+                            {clusters.map((clusterName, idx) => {
+                              const clusterFactors = factorItems.filter(
+                                (f) => f.cluster === clusterName
+                              );
+                              return (
+                                <div
+                                  key={clusterName}
+                                  className={
+                                    idx === 0 ? "pb-[10px]" : "py-[10px]"
+                                  }
+                                >
+                                  <p className="mb-[6px] text-[10px] font-semibold uppercase tracking-[0.06em] text-[#4b5563]">
+                                    {clusterName}
+                                  </p>
+                                  <div className="flex flex-col gap-[7px]">
+                                    {clusterFactors.map((factor) => {
+                                      const isGraphOffline =
+                                        factor.key === "graph_lineage" &&
+                                        factor.score === null;
+                                      const isMissing =
+                                        factor.key !== "graph_lineage" &&
+                                        factor.score === null;
+                                      const pct =
+                                        factor.score !== null
+                                          ? Math.round(factor.score * 100)
+                                          : 0;
+                                      return (
+                                        <div
+                                          key={factor.key}
+                                          className="flex flex-col gap-[3px]"
+                                        >
+                                          <div className="flex items-center justify-between text-[12px]">
+                                            <span className="flex items-center gap-[5px] font-medium text-[#111827]">
+                                              {factor.label}
+                                              {isGraphOffline && (
+                                                <Lock
+                                                  aria-hidden="true"
+                                                  strokeWidth={1.5}
+                                                  className="h-[11px] w-[11px] text-[#4b5563]"
+                                                />
+                                              )}
+                                            </span>
+                                            <span className="tabular-nums text-[#4b5563]">
+                                              {isGraphOffline
+                                                ? "Offline · Neo4j disabled"
+                                                : isMissing
+                                                  ? "N/A · section missing"
+                                                  : `${pct}%`}
+                                            </span>
+                                          </div>
+                                          <div className="h-[5px] w-full overflow-hidden rounded-[3px] bg-[#f3f4f6]">
+                                            {!isGraphOffline && !isMissing && (
+                                              <div
+                                                className="h-full rounded-[3px] bg-[#0f766e]"
+                                                style={{ width: `${pct}%` }}
+                                              />
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Side-by-Side Text Comparison + Structured Overlap Tags */}
+                        <div className="border-b border-[#e5e7eb] px-[16px] py-[14px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[12px] font-semibold text-[#111827]">
+                              Text comparison
+                            </p>
+                            {sharedPhrases.length > 0 && (
+                              <span className="rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[6px] py-[1px] text-[10px] font-medium tabular-nums text-[#0f766e]">
+                                {sharedPhrases.length} shared phrase(s)
+                              </span>
+                            )}
+                          </div>
+
+                          {hasAnyTags && (
+                            <div
+                              data-testid="match-overlap-tags"
+                              className="mt-[8px] space-y-[6px] border-b border-[#e5e7eb] pb-[10px]"
+                            >
+                              {sharedConcepts.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-[4px]">
+                                  <span className="mr-[2px] text-[10px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
+                                    Concepts:
+                                  </span>
+                                  {sharedConcepts.map((tag) => (
+                                    <span
+                                      key={`c-${tag}`}
+                                      className="rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[6px] py-[1px] text-[10px] font-medium text-[#0f766e]"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {sharedTools.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-[4px]">
+                                  <span className="mr-[2px] text-[10px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
+                                    Tools:
+                                  </span>
+                                  {sharedTools.map((tag) => (
+                                    <span
+                                      key={`t-${tag}`}
+                                      className="rounded-[4px] border border-[#e5e7eb] bg-[#fafafa] px-[6px] py-[1px] text-[10px] font-medium text-[#111827]"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {sharedDatasets.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-[4px]">
+                                  <span className="mr-[2px] text-[10px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
+                                    Datasets:
+                                  </span>
+                                  {sharedDatasets.map((tag) => (
+                                    <span
+                                      key={`d-${tag}`}
+                                      className="rounded-[4px] border border-[#e5e7eb] bg-[#fafafa] px-[6px] py-[1px] text-[10px] font-medium text-[#111827]"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {sharedPhrases.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-[4px]">
+                                  <span className="mr-[2px] text-[10px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
+                                    Verbatim phrases:
+                                  </span>
+                                  {sharedPhrases.map((tag) => (
+                                    <span
+                                      key={`p-${tag}`}
+                                      className="rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[6px] py-[1px] text-[10px] font-medium text-[#0f766e]"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="mt-[10px] flex flex-col gap-[10px]">
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
+                                Problem Statement
+                              </p>
+                              <div className="mt-[4px] grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                                <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
+                                  <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
+                                    Current Proposal
+                                  </p>
+                                  <HighlightedExcerpt
+                                    text={
+                                      selectedMatch.snippets
+                                        .source_problem_excerpt
+                                    }
+                                    phrases={sharedPhrases}
+                                  />
+                                </div>
+                                <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
+                                  <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
+                                    Archive Match
+                                  </p>
+                                  <HighlightedExcerpt
+                                    text={
+                                      selectedMatch.snippets
+                                        .target_problem_excerpt
+                                    }
+                                    phrases={sharedPhrases}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            <div>
+                              <p className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#4b5563]">
+                                Proposed Solution
+                              </p>
+                              <div className="mt-[4px] grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                                <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
+                                  <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
+                                    Current Proposal
+                                  </p>
+                                  <HighlightedExcerpt
+                                    text={
+                                      selectedMatch.snippets
+                                        .source_solution_excerpt
+                                    }
+                                    phrases={sharedPhrases}
+                                  />
+                                </div>
+                                <div className="rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[8px] text-[11px] leading-[16px] text-[#111827]">
+                                  <p className="mb-[3px] text-[10px] font-semibold text-[#4b5563]">
+                                    Archive Match
+                                  </p>
+                                  <HighlightedExcerpt
+                                    text={
+                                      selectedMatch.snippets
+                                        .target_solution_excerpt
+                                    }
+                                    phrases={sharedPhrases}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Evaluator Decision Controls (RBAC-Gated) */}
+                        <div className="px-[16px] py-[14px]">
+                          <p className="text-[12px] font-semibold text-[#111827]">
+                            Evaluator decision
+                          </p>
+                          {isEvaluatorOrAdmin ? (
+                            <div className="mt-[8px] flex flex-col gap-[8px]">
+                              <textarea
+                                rows={2}
+                                value={verdictNote}
+                                onChange={(e) => setVerdictNote(e.target.value)}
+                                placeholder="Optional rationale for audit trail..."
+                                aria-label="Verdict rationale note"
+                                className="w-full rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] py-[6px] text-[12px] text-[#111827] placeholder:text-[#9ca3af] focus:border-[#2563eb] focus:outline-none"
+                              />
+                              <div className="flex flex-wrap items-center gap-[8px]">
+                                <button
+                                  type="button"
+                                  disabled={isSavingVerdict}
+                                  onClick={() =>
+                                    void handleVerdict("evolved_lineage")
+                                  }
+                                  className="inline-flex h-[32px] items-center gap-[5px] rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[10px] text-[12px] font-semibold text-[#0f766e] transition hover:bg-[#ccfbf1] disabled:opacity-50"
+                                >
+                                  <GitBranch
+                                    aria-hidden="true"
+                                    strokeWidth={1.5}
+                                    className="h-[13px] w-[13px]"
+                                  />
+                                  <span>Mark as Valid Evolution</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingVerdict}
+                                  onClick={() =>
+                                    void handleVerdict("duplicate_overlap")
+                                  }
+                                  className="inline-flex h-[32px] items-center gap-[5px] rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-[10px] text-[12px] font-semibold text-[#991b1b] transition hover:bg-[#fee2e2] disabled:opacity-50"
+                                >
+                                  <AlertTriangle
+                                    aria-hidden="true"
+                                    strokeWidth={1.5}
+                                    className="h-[13px] w-[13px]"
+                                  />
+                                  <span>Flag Duplicate Overlap</span>
+                                </button>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={isSavingVerdict}
+                                    onClick={() =>
+                                      void handleVerdict("distinct")
+                                    }
+                                    className="inline-flex h-[32px] items-center rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] text-[12px] font-medium text-[#111827] transition hover:bg-[#fafafa] disabled:opacity-50"
+                                  >
+                                    Override Verdict
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="mt-[6px] rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] px-[10px] py-[8px] text-[12px] text-[#4b5563]">
+                              {selectedMatch.verdict_note ? (
+                                <p className="text-[#111827]">
+                                  {selectedMatch.verdict_note}
+                                </p>
+                              ) : (
+                                <p>
+                                  Read-only. Faculty Evaluators and Tenant
+                                  Admins record formal overlap or lineage
+                                  verdicts.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()
                 ) : (
                   <div className="p-[24px] text-center text-[12px] text-[#4b5563]">
                     Select an archive match to inspect similarity factors and

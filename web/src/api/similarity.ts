@@ -23,7 +23,24 @@ export interface SnippetComparison {
   source_solution_excerpt: string;
   target_solution_excerpt: string;
   shared_phrases: string[];
+  shared_concepts?: string[];
+  shared_tools?: string[];
+  shared_datasets?: string[];
 }
+
+export type FactorKey =
+  | "semantic"
+  | "problem_statement"
+  | "proposed_solution"
+  | "objectives"
+  | "research_questions"
+  | "key_features"
+  | "architecture"
+  | "tech_stack"
+  | "datasets_inputs"
+  | "graph_lineage";
+
+export type FactorScores = Record<FactorKey, number | null>;
 
 export interface SimilarityMatchItem {
   id: string;
@@ -40,6 +57,7 @@ export interface SimilarityMatchItem {
   architecture_score: number;
   tech_stack_score: number;
   graph_lineage_score: number;
+  factor_scores?: FactorScores;
   assessment: SimilarityAssessment;
   verdict_note: string | null;
   decided_by_user_id: string | null;
@@ -56,6 +74,7 @@ export interface SimilarityReport {
   uploaded_by_name?: string | null;
   team_id?: string | null;
   team_name?: string | null;
+  team_group_label?: string | null;
   supervisor_name?: string | null;
   status: "completed" | "pending";
   run_id: string | null;
@@ -75,9 +94,14 @@ export interface SimilarityReport {
 
 export interface CalibrationWeights {
   semantic: number;
-  problem: number;
+  problem_statement: number;
+  proposed_solution: number;
+  objectives: number;
+  research_questions: number;
+  key_features: number;
   architecture: number;
   tech_stack: number;
+  datasets_inputs: number;
   graph_lineage: number;
 }
 

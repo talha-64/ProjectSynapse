@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -50,9 +50,16 @@ class Team(Base):
     __tablename__ = "teams"
     __table_args__ = (
         UniqueConstraint("workspace_id", "join_code", name="uq_teams_workspace_join_code"),
+        UniqueConstraint(
+            "workspace_id",
+            "cohort",
+            "group_number",
+            name="uq_teams_workspace_cohort_group_number",
+        ),
         Index("ix_teams_workspace_status", "workspace_id", "status"),
         Index("ix_teams_workspace_supervisor", "workspace_id", "supervisor_user_id"),
         Index("ix_teams_workspace_join_code", "workspace_id", "join_code"),
+        Index("ix_teams_workspace_cohort_group", "workspace_id", "cohort", "group_number"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
@@ -61,6 +68,7 @@ class Team(Base):
     )
     team_name: Mapped[str] = mapped_column(String(160), nullable=False)
     cohort: Mapped[str] = mapped_column(String(64), nullable=False, default="Fall 2026")
+    group_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     lead_user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )

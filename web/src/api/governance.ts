@@ -1,4 +1,5 @@
 import type {
+  CohortIdSeries,
   GovernanceOverview,
   GovernanceStudentItem,
   GovernanceTeamItem,
@@ -91,6 +92,45 @@ export async function updateStudentRegistrationId(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ registration_id: registrationId }),
     }
+  );
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response), response.status);
+  }
+  return (await response.json()) as GovernanceStudentItem;
+}
+
+export async function listCohortIdSeries(): Promise<CohortIdSeries[]> {
+  const response = await apiFetch("/api/v1/governance/id-series");
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response), response.status);
+  }
+  return (await response.json()) as CohortIdSeries[];
+}
+
+export async function upsertCohortIdSeries(payload: {
+  cohort?: string;
+  prefix: string;
+  next_sequence: number;
+  zero_pad_width: number;
+  auto_assign_enabled: boolean;
+}): Promise<CohortIdSeries> {
+  const response = await apiFetch("/api/v1/governance/id-series", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorMessage(response), response.status);
+  }
+  return (await response.json()) as CohortIdSeries;
+}
+
+export async function autoAssignStudentRegistrationId(
+  userId: string
+): Promise<GovernanceStudentItem> {
+  const response = await apiFetch(
+    `/api/v1/governance/students/${encodeURIComponent(userId)}/registration-id/auto-assign`,
+    { method: "POST" }
   );
   if (!response.ok) {
     throw new ApiError(await parseErrorMessage(response), response.status);

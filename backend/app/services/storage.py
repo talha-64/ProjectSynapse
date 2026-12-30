@@ -50,6 +50,8 @@ class ObjectStorageService(Protocol):
 
     def object_exists(self, key: str) -> bool: ...
 
+    def delete_object(self, key: str) -> bool: ...
+
 
 class S3ObjectStorageService:
     """S3-compatible object storage service targeting MinIO or AWS S3."""
@@ -136,6 +138,19 @@ class S3ObjectStorageService:
         except BotoCoreError as exc:
             raise StorageError(f"Object storage connection failed: {exc}") from exc
 
+    def delete_object(self, key: str) -> bool:
+        """Delete an object by key; returns False non-fatally if missing or unreachable."""
+        try:
+            self._client.delete_object(Bucket=self.bucket, Key=key)
+            return True
+        except ClientError as exc:
+            error_code = str(exc.response.get("Error", {}).get("Code", ""))
+            if error_code in {"404", "NoSuchKey", "NotFound", "NoSuchBucket"}:
+                return False
+            return False
+        except BotoCoreError:
+            return False
+
 
 class InMemoryStorageService:
     """In-memory object storage fake for offline/deterministic tests."""
@@ -159,3 +174,6 @@ class InMemoryStorageService:
 
     def object_exists(self, key: str) -> bool:
         return key in self._objects
+
+    def delete_object(self, key: str) -> bool:
+        return self._objects.pop(key, None) is not None

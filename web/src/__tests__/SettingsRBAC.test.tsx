@@ -139,6 +139,7 @@ describe("SettingsView (Tenant & RBAC Settings)", () => {
       expect(updateWorkspaceSettings).toHaveBeenCalledWith({
         max_upload_size_mb: 35,
         min_similarity_score_pct: 20,
+        active_fyp_tenure: "Fall 2026",
       });
     });
     expect(onSettingsSaved).toHaveBeenCalledWith({

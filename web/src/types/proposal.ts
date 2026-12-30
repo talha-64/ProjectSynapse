@@ -40,6 +40,7 @@ export interface ProposalSummary {
   uploaded_by_name?: string | null;
   team_id?: string | null;
   team_name?: string | null;
+  team_group_label?: string | null;
   supervisor_name?: string | null;
   original_filename: string;
   content_type: string;

@@ -7,6 +7,7 @@ interface SettingsViewProps {
   onSettingsSaved?: (patch: {
     max_upload_size_mb: number;
     min_similarity_score_pct: number;
+    active_fyp_tenure?: string;
   }) => void;
 }
 
@@ -36,6 +37,7 @@ export function SettingsView({ onSettingsSaved }: SettingsViewProps) {
   const [rbac, setRbac] = useState<WorkspaceRBACResponse | null>(null);
   const [maxUploadMb, setMaxUploadMb] = useState<number>(50);
   const [minSimilarityPct, setMinSimilarityPct] = useState<number>(15);
+  const [activeFypTenure, setActiveFypTenure] = useState<string>("Fall 2026");
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -52,6 +54,7 @@ export function SettingsView({ onSettingsSaved }: SettingsViewProps) {
         setRbac(data);
         setMaxUploadMb(data.settings.max_upload_size_mb);
         setMinSimilarityPct(data.settings.min_similarity_score_pct);
+        setActiveFypTenure(data.settings.active_fyp_tenure ?? "Fall 2026");
       })
       .catch((err) => {
         if (cancelled) return;
@@ -86,20 +89,29 @@ export function SettingsView({ onSettingsSaved }: SettingsViewProps) {
       setErrorMessage("Minimum similarity score must be between 0% and 100%.");
       return;
     }
+    if (activeFypTenure.trim().length < 4) {
+      setErrorMessage(
+        "Active FYP tenure must be at least 4 characters (e.g., '2026' or '2026–2027')."
+      );
+      return;
+    }
 
     setIsSaving(true);
     try {
       const updated = await updateWorkspaceSettings({
         max_upload_size_mb: maxUploadMb,
         min_similarity_score_pct: minSimilarityPct,
+        active_fyp_tenure: activeFypTenure.trim(),
       });
       setRbac(updated);
       setMaxUploadMb(updated.settings.max_upload_size_mb);
       setMinSimilarityPct(updated.settings.min_similarity_score_pct);
+      setActiveFypTenure(updated.settings.active_fyp_tenure ?? activeFypTenure.trim());
       setSaveSuccess(true);
       onSettingsSaved?.({
         max_upload_size_mb: updated.settings.max_upload_size_mb,
         min_similarity_score_pct: updated.settings.min_similarity_score_pct,
+        active_fyp_tenure: updated.settings.active_fyp_tenure,
       });
     } catch (err) {
       setErrorMessage(
@@ -321,6 +333,34 @@ export function SettingsView({ onSettingsSaved }: SettingsViewProps) {
               <span className="text-[11px] font-medium text-[#4b5563]">%</span>
             </div>
           </div>
+          <div className="flex items-center justify-between gap-[12px]">
+            <div className="flex flex-col gap-[2px]">
+              <label
+                htmlFor="active-fyp-tenure-input"
+                className="text-[12px] font-semibold leading-[16px] text-[#111827]"
+              >
+                Active FYP tenure
+              </label>
+              <span className="text-[11px] font-normal leading-[16px] text-[#4b5563]">
+                Locked cohort/year stamped on all new student teams
+              </span>
+            </div>
+
+            <input
+              id="active-fyp-tenure-input"
+              type="text"
+              maxLength={32}
+              disabled={!canManage || isSaving}
+              value={activeFypTenure}
+              onChange={(e) => {
+                setSaveSuccess(false);
+                setActiveFypTenure(e.target.value);
+              }}
+              placeholder="2026–2027"
+              className="h-[34px] w-[140px] rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] text-right tabular-nums text-[12px] font-medium text-[#111827] focus:border-[#2563eb] focus:outline-none focus:ring-1 focus:ring-[#2563eb] disabled:cursor-not-allowed disabled:bg-[#fafafa] disabled:text-[#4b5563]"
+            />
+          </div>
+
           <div className="flex items-center justify-between gap-[12px]">
             <div className="flex flex-col gap-[2px]">
               <span className="text-[12px] font-semibold leading-[16px] text-[#111827]">

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, Lock } from "lucide-react";
-import { getProposal, ingestProposal, listProposals } from "./api/proposals";
+import {
+  deleteProposal,
+  getProposal,
+  ingestProposal,
+  listProposals,
+} from "./api/proposals";
 import { getMyTeamOverview } from "./api/teams";
 import { ProposalDNAViewer } from "./components/ProposalDNAViewer";
 import { ProposalListSidebar } from "./components/ProposalListSidebar";
@@ -307,6 +312,31 @@ export function App() {
         }
       : null;
 
+  const canDeleteProposal =
+    activeRole === "tenant_admin" || activeRole === "faculty_evaluator";
+
+  const handleDeleteProposal = async (proposalId: string, reason?: string) => {
+    setErrorMessage(null);
+    try {
+      await deleteProposal(proposalId, reason);
+      const res = await listProposals(30);
+      setProposals(res.items);
+      if (selectedProposal?.id === proposalId) {
+        if (res.items.length > 0) {
+          const nextDetail = await getProposal(res.items[0].id);
+          setSelectedProposal(nextDetail);
+        } else {
+          setSelectedProposal(null);
+        }
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to delete proposal."
+      );
+      throw err;
+    }
+  };
+
   const canUploadNow = roleAllowsUpload && !studentUploadGate?.isLocked;
 
   return (
@@ -474,6 +504,8 @@ export function App() {
                   proposal={selectedProposal}
                   onExportDna={handleExportDna}
                   onBackToList={() => setMobileView("list")}
+                  canDelete={canDeleteProposal}
+                  onDeleteProposal={handleDeleteProposal}
                 />
               </div>
             </>
@@ -487,6 +519,10 @@ export function App() {
                 activeWorkspace?.min_similarity_score_pct ?? 15
               }
               onSelectProposal={(id) => void handleSelect(id)}
+              onOpenProposalDna={(id) => {
+                void handleSelect(id);
+                handleSelectRoute("proposals");
+              }}
               onNavigate={navigateHash}
             />
           )}

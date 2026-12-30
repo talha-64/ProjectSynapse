@@ -209,6 +209,23 @@ class Neo4jClient:
                 target_proposal_id=target_proposal_id,
             ).consume()
 
+    def delete_proposal(
+        self,
+        *,
+        workspace_id: str,
+        proposal_id: str,
+    ) -> None:
+        cypher = """
+        MATCH (p:Proposal {id: $proposal_id, workspace_id: $workspace_id})
+        DETACH DELETE p
+        """
+        with self._driver.session(database=self._database) as session:
+            session.run(
+                cypher,
+                workspace_id=workspace_id,
+                proposal_id=proposal_id,
+            ).consume()
+
     def query_scoped_lineage(
         self,
         *,
@@ -305,6 +322,43 @@ class Neo4jClient:
                 scoped_ids=scoped_proposal_ids,
             ).data()
             return node_rows, edge_rows
+
+    def query_lineage_proximity(
+        self,
+        *,
+        workspace_id: str,
+        source_proposal_id: str,
+        candidate_ids: list[str],
+    ) -> dict[str, float]:
+        """Compute bounded :EVOLVED_FROM proximity (1.0 direct, 0.5 2-hop, 0.0 none)."""
+        if not candidate_ids:
+            return {}
+        with self._driver.session(database=self._database) as session:
+            rows = session.run(
+                """
+                MATCH (src:Proposal {id: $source_id, workspace_id: $workspace_id})
+                MATCH (cand:Proposal {workspace_id: $workspace_id})
+                WHERE cand.id IN $candidate_ids
+                OPTIONAL MATCH direct = (src)-[:EVOLVED_FROM]-(cand)
+                OPTIONAL MATCH twohop = (src)-[:EVOLVED_FROM*2]-(cand)
+                RETURN cand.id AS target_id,
+                       CASE
+                           WHEN direct IS NOT NULL THEN 1.0
+                           WHEN twohop IS NOT NULL THEN 0.5
+                           ELSE 0.0
+                       END AS proximity
+                """,
+                workspace_id=workspace_id,
+                source_id=source_proposal_id,
+                candidate_ids=candidate_ids,
+            ).data()
+        result: dict[str, float] = {cid: 0.0 for cid in candidate_ids}
+        for row in rows:
+            tid = str(row["target_id"])
+            prox = float(row.get("proximity") or 0.0)
+            if prox > result.get(tid, 0.0):
+                result[tid] = max(0.0, min(1.0, prox))
+        return result
 
 
 def get_neo4j_client(settings: Settings) -> Neo4jClient:
@@ -517,6 +571,62 @@ class GraphService:
             return False
 
     @staticmethod
+    def delete_proposal_nonfatal(
+        *,
+        workspace_id: str,
+        proposal_id: str,
+        settings: Settings,
+    ) -> bool:
+        """Delete a Proposal node and its edges from Neo4j; never raises if disabled/offline."""
+        if not settings.NEO4J_ENABLED:
+            return False
+        try:
+            with get_neo4j_client(settings) as client:
+                client.delete_proposal(
+                    workspace_id=workspace_id,
+                    proposal_id=proposal_id,
+                )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Non-fatal Neo4j proposal delete failed for proposal %s: %s",
+                proposal_id,
+                exc,
+            )
+            return False
+
+    @staticmethod
+    def get_lineage_proximity_nonfatal(
+        *,
+        workspace_id: str,
+        source_proposal_id: str,
+        candidate_ids: list[str],
+        settings: Settings,
+    ) -> dict[str, float] | None:
+        """Query Neo4j :EVOLVED_FROM proximity for candidate proposals; never raises.
+
+        Returns `None` when Neo4j is disabled or temporarily unreachable so the
+        10-factor scorer cleanly excludes `graph_lineage` and re-normalizes over
+        available factors.
+        """
+        if not settings.NEO4J_ENABLED or not candidate_ids:
+            return None
+        try:
+            with get_neo4j_client(settings) as client:
+                return client.query_lineage_proximity(
+                    workspace_id=workspace_id,
+                    source_proposal_id=source_proposal_id,
+                    candidate_ids=candidate_ids,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Non-fatal Neo4j proximity query failed for proposal %s: %s",
+                source_proposal_id,
+                exc,
+            )
+            return None
+
+    @staticmethod
     def sync_workspace_to_neo4j(
         db: Session,
         *,
@@ -655,8 +765,8 @@ class GraphService:
 
         nodes: list[GraphProposalNode] = []
         for prop in scoped_proposals:
-            uploader_name, team_name, supervisor_name = attributions.get(
-                prop.id, (None, None, None)
+            uploader_name, team_name, supervisor_name, _ = attributions.get(
+                prop.id, (None, None, None, None)
             )
             dna_rec = prop.dna_record
             nodes.append(

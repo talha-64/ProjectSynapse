@@ -444,4 +444,4 @@ def test_staff_provisioning_convener_governance_and_separate_roster_visibility(
     )
     assert "staff_provisioned" in events
     assert "supervisor_assigned" in events
-    assert "registration_id_updated" in events
+    assert "id_assigned" in events

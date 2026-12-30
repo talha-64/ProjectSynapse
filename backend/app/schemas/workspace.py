@@ -26,6 +26,7 @@ class TenantSettingsResponse(BaseModel):
     min_similarity_score_pct: int
     min_team_size: int = 2
     max_team_size: int = 4
+    active_fyp_tenure: str = "Fall 2026"
 
 
 class TenantSettingsUpdateRequest(BaseModel):
@@ -33,6 +34,7 @@ class TenantSettingsUpdateRequest(BaseModel):
 
     max_upload_size_mb: int = Field(..., ge=1, le=200)
     min_similarity_score_pct: int = Field(..., ge=0, le=100)
+    active_fyp_tenure: str | None = Field(default=None, min_length=4, max_length=32)
 
 
 class RolePermissionRow(BaseModel):

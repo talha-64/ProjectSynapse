@@ -28,9 +28,38 @@ EMBEDDING_SECTIONS: tuple[str, ...] = (
     "full",
     "problem_statement",
     "proposed_solution",
+    "objectives",
+    "research_questions",
+    "key_features",
     "architecture_summary",
-    "tech_stack",
+    "datasets_or_inputs",
 )
+
+TEN_FACTOR_KEYS: tuple[str, ...] = (
+    "semantic",
+    "problem_statement",
+    "proposed_solution",
+    "objectives",
+    "research_questions",
+    "key_features",
+    "architecture",
+    "tech_stack",
+    "datasets_inputs",
+    "graph_lineage",
+)
+
+DEFAULT_TEN_FACTOR_WEIGHTS: dict[str, float] = {
+    "semantic": 0.20,
+    "problem_statement": 0.15,
+    "proposed_solution": 0.15,
+    "objectives": 0.10,
+    "research_questions": 0.05,
+    "key_features": 0.10,
+    "architecture": 0.10,
+    "tech_stack": 0.10,
+    "datasets_inputs": 0.05,
+    "graph_lineage": 0.00,
+}
 
 
 def _utcnow() -> datetime:
@@ -122,6 +151,18 @@ class CalibrationConfig(Base):
     )
     draft_graph_lineage_weight: Mapped[float] = mapped_column(
         Float, nullable=False, default=0.0
+    )
+
+    # 10-factor JSONB/JSON active & draft weights (authoritative; synced with legacy columns)
+    active_weights_json: Mapped[dict[str, float]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=lambda: dict(DEFAULT_TEN_FACTOR_WEIGHTS),
+    )
+    draft_weights_json: Mapped[dict[str, float]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=lambda: dict(DEFAULT_TEN_FACTOR_WEIGHTS),
     )
 
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -228,6 +269,11 @@ class SimilarityMatch(Base):
     graph_lineage_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 
     shared_phrases_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=dict,
+    )
+    factor_scores_json: Mapped[dict[str, float | None]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"),
         nullable=False,
         default=dict,

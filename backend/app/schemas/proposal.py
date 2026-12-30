@@ -28,6 +28,7 @@ class ProposalSummaryResponse(BaseModel):
     uploaded_by_name: str | None = None
     team_id: str | None = None
     team_name: str | None = None
+    team_group_label: str | None = None
     supervisor_name: str | None = None
     original_filename: str
     content_type: str
@@ -56,3 +57,12 @@ class ProposalListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ProposalDeleteResponse(BaseModel):
+    """Result of deleting a proposal and refreshing affected peers."""
+
+    deleted_proposal_id: str
+    refreshed_peer_count: int = 0
+    storage_deleted: bool = False
+    graph_deleted: bool = False

@@ -14,6 +14,8 @@ from app.db.session import get_db
 from app.models.auth import WorkspaceRole
 from app.schemas.governance import (
     AssignSupervisorRequest,
+    CohortIdSeriesResponse,
+    CohortIdSeriesUpsertRequest,
     GovernanceOverviewResponse,
     GovernanceStudentItem,
     GovernanceTeamItem,
@@ -126,6 +128,41 @@ def assign_team_supervisor(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@router.get(
+    "/governance/id-series",
+    response_model=list[CohortIdSeriesResponse],
+)
+def list_cohort_id_series(
+    ctx: WorkspaceContext = Depends(
+        require_roles(WorkspaceRole.FACULTY_EVALUATOR, WorkspaceRole.TENANT_ADMIN)
+    ),
+    db: Session = Depends(get_db),
+) -> list[CohortIdSeriesResponse]:
+    """List configured Cohort ID Series for the active workspace (Evaluator/Admin read)."""
+    return GovernanceService.list_id_series(db, ctx.workspace.id)
+
+
+@router.put(
+    "/governance/id-series",
+    response_model=CohortIdSeriesResponse,
+)
+def upsert_cohort_id_series(
+    payload: CohortIdSeriesUpsertRequest,
+    ctx: WorkspaceContext = Depends(require_roles(WorkspaceRole.FACULTY_EVALUATOR)),
+    db: Session = Depends(get_db),
+) -> CohortIdSeriesResponse:
+    """Create or update a Cohort ID Series (Faculty Evaluator sole writer; 403 for others)."""
+    try:
+        return GovernanceService.upsert_id_series(
+            db,
+            workspace=ctx.workspace,
+            actor=ctx.user,
+            payload=payload,
+        )
+    except GovernanceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @router.patch(
     "/governance/students/{user_id}/registration-id",
     response_model=GovernanceStudentItem,
@@ -133,10 +170,10 @@ def assign_team_supervisor(
 def update_student_registration_id(
     user_id: str,
     payload: UpdateStudentRegistrationIdRequest,
-    ctx: WorkspaceContext = Depends(require_convener_or_admin),
+    ctx: WorkspaceContext = Depends(require_roles(WorkspaceRole.FACULTY_EVALUATOR)),
     db: Session = Depends(get_db),
 ) -> GovernanceStudentItem:
-    """Assign or edit a workspace-unique official Student Registration ID (Convener/Admin only)."""
+    """Assign or edit a workspace-unique Student Registration ID (Faculty Evaluator sole writer)."""
     try:
         return GovernanceService.update_student_registration_id(
             db,
@@ -144,6 +181,27 @@ def update_student_registration_id(
             actor=ctx.user,
             student_user_id=user_id,
             registration_id=payload.registration_id,
+        )
+    except GovernanceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post(
+    "/governance/students/{user_id}/registration-id/auto-assign",
+    response_model=GovernanceStudentItem,
+)
+def auto_assign_student_registration_id(
+    user_id: str,
+    ctx: WorkspaceContext = Depends(require_roles(WorkspaceRole.FACULTY_EVALUATOR)),
+    db: Session = Depends(get_db),
+) -> GovernanceStudentItem:
+    """Allocate the next unused Cohort ID Series value to a student (Faculty Evaluator only)."""
+    try:
+        return GovernanceService.auto_assign_student_registration_id(
+            db,
+            workspace=ctx.workspace,
+            actor=ctx.user,
+            student_user_id=user_id,
         )
     except GovernanceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

@@ -11,7 +11,7 @@ export async function getMyTeamOverview(): Promise<MyTeamOverview> {
 
 export async function createStudentTeam(payload: {
   team_name: string;
-  cohort: string;
+  cohort?: string;
 }): Promise<Team> {
   const response = await apiFetch("/api/v1/teams", {
     method: "POST",

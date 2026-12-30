@@ -58,7 +58,6 @@ export function HomeView({
   onNavigateRoute,
 }: HomeViewProps) {
   const [teamName, setTeamName] = useState("");
-  const [cohort, setCohort] = useState("Fall 2026");
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -105,7 +104,6 @@ export function HomeView({
     try {
       await createStudentTeam({
         team_name: teamName.trim(),
-        cohort: cohort.trim() || "Fall 2026",
       });
       setTeamName("");
       await onRefreshTeam();
@@ -270,8 +268,13 @@ export function HomeView({
                 <div className="grid grid-cols-1 gap-[12px] rounded-[6px] border border-[#e5e7eb] bg-[#fafafa] p-[12px] sm:grid-cols-3">
                   <div>
                     <p className="text-[11px] text-[#4b5563]">Team</p>
-                    <p className="mt-0.5 text-[13px] font-semibold text-[#111827]">
-                      {team.team_name}
+                    <p className="mt-0.5 flex items-center gap-[6px] text-[13px] font-semibold text-[#111827]">
+                      {team.group_label && (
+                        <span className="rounded-[4px] border border-[#e5e7eb] bg-white px-[6px] py-[1px] text-[10px] font-semibold tabular-nums text-[#4b5563]">
+                          {team.group_label}
+                        </span>
+                      )}
+                      <span>{team.team_name}</span>
                     </p>
                   </div>
                   <div>
@@ -497,14 +500,22 @@ export function HomeView({
                       with teammates.
                     </p>
                   </div>
-                  <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-3 sm:items-end">
-                    <div className="flex flex-col gap-[4px]">
-                      <label
-                        htmlFor="create-team-name"
-                        className="text-[12px] font-medium text-[#111827]"
-                      >
-                        Team name
-                      </label>
+                  <div className="flex flex-col gap-[8px] sm:flex-row sm:items-end">
+                    <div className="flex flex-1 flex-col gap-[4px]">
+                      <div className="flex items-center justify-between gap-[8px]">
+                        <label
+                          htmlFor="create-team-name"
+                          className="text-[12px] font-medium text-[#111827]"
+                        >
+                          Team name
+                        </label>
+                        <span
+                          data-testid="locked-fyp-tenure"
+                          className="rounded-[4px] border border-[#e5e7eb] bg-[#fafafa] px-[6px] py-[1px] text-[10px] font-medium tabular-nums text-[#4b5563]"
+                        >
+                          FYP Tenure: {teamOverview?.active_fyp_tenure ?? "Fall 2026"}
+                        </span>
+                      </div>
                       <input
                         id="create-team-name"
                         type="text"
@@ -512,22 +523,6 @@ export function HomeView({
                         value={teamName}
                         onChange={(e) => setTeamName(e.target.value)}
                         placeholder="Project Synapse"
-                        className="h-[36px] rounded-[6px] border border-[#e5e7eb] px-[10px] text-[12px] text-[#111827] focus:border-[#2563eb] focus:outline-none"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-[4px]">
-                      <label
-                        htmlFor="create-team-cohort"
-                        className="text-[12px] font-medium text-[#111827]"
-                      >
-                        Cohort
-                      </label>
-                      <input
-                        id="create-team-cohort"
-                        type="text"
-                        required
-                        value={cohort}
-                        onChange={(e) => setCohort(e.target.value)}
                         className="h-[36px] rounded-[6px] border border-[#e5e7eb] px-[10px] text-[12px] text-[#111827] focus:border-[#2563eb] focus:outline-none"
                       />
                     </div>

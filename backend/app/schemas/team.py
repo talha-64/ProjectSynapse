@@ -11,7 +11,8 @@ class TeamCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     team_name: str = Field(..., min_length=2, max_length=160)
-    cohort: str = Field(default="Fall 2026", min_length=2, max_length=64)
+    # Deprecated client field: ignored server-side; workspace.active_fyp_tenure is always stamped.
+    cohort: str | None = Field(default=None, max_length=64)
 
 
 class TeamJoinRequest(BaseModel):
@@ -42,6 +43,8 @@ class TeamResponse(BaseModel):
     workspace_id: str
     team_name: str
     cohort: str
+    group_number: int = 1
+    group_label: str = "Group 1"
     lead_user_id: str
     supervisor_user_id: str | None = None
     supervisor_name: str | None = None
@@ -65,6 +68,7 @@ class MyTeamOverviewResponse(BaseModel):
     max_team_size: int
     max_upload_size_mb: int
     allow_upload_without_supervisor: bool = False
+    active_fyp_tenure: str = "Fall 2026"
 
 
 class AssignedStudentItem(BaseModel):
@@ -74,6 +78,8 @@ class AssignedStudentItem(BaseModel):
     registration_id: str | None = None
     team_id: str
     team_name: str
+    team_group_number: int = 1
+    team_group_label: str = "Group 1"
     team_status: TeamStatus
     role_in_team: TeamMemberRole
 

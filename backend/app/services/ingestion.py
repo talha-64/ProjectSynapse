@@ -5,14 +5,17 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import Settings
+from app.models.audit import AuditEvent
 from app.models.auth import User, Workspace, WorkspaceRole
 from app.models.proposal import Proposal, ProposalDNARecord
+from app.models.similarity import ProposalEmbedding, SimilarityMatch, SimilarityRun
 from app.models.team import Team
 from app.schemas.proposal import (
+    ProposalDeleteResponse,
     ProposalDetailResponse,
     ProposalStatus,
     ProposalSummaryResponse,
@@ -63,23 +66,59 @@ def resolve_proposal_read_scope(
 
 
 def get_scoped_proposal(
-    db: Session, ctx: WorkspaceContext, proposal_id: str
+    db: Session,
+    ctx: WorkspaceContext,
+    proposal_id: str,
+    *,
+    allow_supervisor_overlap: bool = True,
 ) -> Proposal | None:
-    """Fetch a single proposal enforcing tenant + role/team visibility scope."""
+    """Fetch a single proposal enforcing tenant + role/team visibility scope.
+
+    For `supervisor`, also permits read access to an overlapping target proposal
+    within the same workspace if it appears as `target_proposal_id` in a
+    `SimilarityMatch` whose `source_proposal_id` belongs to one of the supervisor's
+    assigned teams. `student_submitter` remains strictly team-scoped.
+    """
     team_ids, legacy_owner_id = resolve_proposal_read_scope(db, ctx)
-    return ProposalIngestionService.get_proposal(
+    proposal = ProposalIngestionService.get_proposal(
         db,
         ctx.workspace.slug,
         proposal_id,
         team_ids=team_ids,
         legacy_owner_id=legacy_owner_id,
     )
+    if (
+        proposal is None
+        and allow_supervisor_overlap
+        and ctx.role == WorkspaceRole.SUPERVISOR
+        and team_ids
+    ):
+        overlap_exists = db.execute(
+            select(SimilarityMatch.id)
+            .join(Proposal, Proposal.id == SimilarityMatch.source_proposal_id)
+            .where(
+                SimilarityMatch.workspace_id == ctx.workspace.id,
+                SimilarityMatch.target_proposal_id == proposal_id,
+                Proposal.tenant_id == ctx.workspace.slug,
+                Proposal.team_id.in_(team_ids),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if overlap_exists is not None:
+            proposal = ProposalIngestionService.get_proposal(
+                db,
+                ctx.workspace.slug,
+                proposal_id,
+                team_ids=None,
+                legacy_owner_id=None,
+            )
+    return proposal
 
 
 def hydrate_proposal_attribution(
     db: Session, proposals: list[Proposal]
-) -> dict[str, tuple[str | None, str | None, str | None]]:
-    """Batch-resolve (uploaded_by_name, team_name, supervisor_name) in <= 2 IN queries."""
+) -> dict[str, tuple[str | None, str | None, str | None, str | None]]:
+    """Batch-resolve (uploaded_by_name, team_name, supervisor_name, team_group_label)."""
     if not proposals:
         return {}
 
@@ -99,17 +138,18 @@ def hydrate_proposal_attribution(
         for u in db.execute(select(User).where(User.id.in_(user_ids))).scalars().all():
             users_by_id[u.id] = u.full_name
 
-    result: dict[str, tuple[str | None, str | None, str | None]] = {}
+    result: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
     for p in proposals:
         team = teams_by_id.get(p.team_id) if p.team_id else None
         uploader_name = users_by_id.get(p.uploaded_by)
         team_name = team.team_name if team else None
+        team_group_label = f"Group {team.group_number}" if team else None
         sup_name = (
             users_by_id.get(team.supervisor_user_id)
             if team and team.supervisor_user_id
             else None
         )
-        result[p.id] = (uploader_name, team_name, sup_name)
+        result[p.id] = (uploader_name, team_name, sup_name, team_group_label)
     return result
 
 
@@ -123,12 +163,12 @@ class FileValidationError(ValueError):
 
 def to_summary_response(
     proposal: Proposal,
-    attribution: tuple[str | None, str | None, str | None] | None = None,
+    attribution: tuple[str | None, str | None, str | None, str | None] | None = None,
 ) -> ProposalSummaryResponse:
     """Map Proposal ORM model to ProposalSummaryResponse."""
     dna_rec = proposal.dna_record
-    uploaded_by_name, team_name, supervisor_name = (
-        attribution if attribution is not None else (None, None, None)
+    uploaded_by_name, team_name, supervisor_name, team_group_label = (
+        attribution if attribution is not None else (None, None, None, None)
     )
     return ProposalSummaryResponse(
         id=proposal.id,
@@ -137,6 +177,7 @@ def to_summary_response(
         uploaded_by_name=uploaded_by_name,
         team_id=proposal.team_id,
         team_name=team_name,
+        team_group_label=team_group_label,
         supervisor_name=supervisor_name,
         original_filename=proposal.original_filename,
         content_type=proposal.content_type,
@@ -154,15 +195,15 @@ def to_summary_response(
 
 def to_detail_response(
     proposal: Proposal,
-    attribution: tuple[str | None, str | None, str | None] | None = None,
+    attribution: tuple[str | None, str | None, str | None, str | None] | None = None,
 ) -> ProposalDetailResponse:
     """Map Proposal ORM model (with optional DNA) to ProposalDetailResponse."""
     dna_rec = proposal.dna_record
     parsed_dna = (
         ProposalDNA.model_validate(dna_rec.dna_payload) if dna_rec is not None else None
     )
-    uploaded_by_name, team_name, supervisor_name = (
-        attribution if attribution is not None else (None, None, None)
+    uploaded_by_name, team_name, supervisor_name, team_group_label = (
+        attribution if attribution is not None else (None, None, None, None)
     )
     return ProposalDetailResponse(
         id=proposal.id,
@@ -171,6 +212,7 @@ def to_detail_response(
         uploaded_by_name=uploaded_by_name,
         team_id=proposal.team_id,
         team_name=team_name,
+        team_group_label=team_group_label,
         supervisor_name=supervisor_name,
         original_filename=proposal.original_filename,
         content_type=proposal.content_type,
@@ -471,3 +513,157 @@ class ProposalIngestionService:
         )
         items = list(db.execute(items_stmt).scalars().all())
         return items, total
+
+    @classmethod
+    def delete_proposal(
+        cls,
+        db: Session,
+        *,
+        workspace: Workspace,
+        actor: User,
+        actor_role: WorkspaceRole,
+        proposal_id: str,
+        storage: ObjectStorageService,
+        settings: Settings,
+        reason: str | None = None,
+    ) -> ProposalDeleteResponse | None:
+        """Delete a proposal with DB cascade, audit, MinIO/Neo4j cleanup & peer refresh."""
+        proposal = (
+            db.execute(
+                select(Proposal)
+                .options(joinedload(Proposal.dna_record))
+                .where(
+                    Proposal.id == proposal_id,
+                    Proposal.tenant_id == workspace.slug,
+                )
+            )
+            .scalar_one_or_none()
+        )
+        if proposal is None:
+            return None
+
+        proposal_title = (
+            proposal.dna_record.title
+            if proposal.dna_record is not None
+            else proposal.original_filename
+        )
+        storage_key = proposal.storage_key
+        team_id = proposal.team_id
+        original_filename = proposal.original_filename
+
+        # Capture affected peer proposals in this workspace before deleting matches
+        refresh_limit = max(0, int(settings.SIMILARITY_AUTO_REFRESH_LIMIT))
+        affected_peer_ids: list[str] = []
+        if refresh_limit > 0:
+            affected_peer_ids = list(
+                db.execute(
+                    select(SimilarityMatch.source_proposal_id)
+                    .where(
+                        SimilarityMatch.workspace_id == workspace.id,
+                        SimilarityMatch.target_proposal_id == proposal.id,
+                        SimilarityMatch.source_proposal_id != proposal.id,
+                    )
+                    .distinct()
+                    .limit(refresh_limit)
+                )
+                .scalars()
+                .all()
+            )
+
+        # Explicit FK-safe cascade deletion inside transaction
+        db.execute(
+            delete(SimilarityMatch).where(
+                or_(
+                    SimilarityMatch.source_proposal_id == proposal.id,
+                    SimilarityMatch.target_proposal_id == proposal.id,
+                )
+            )
+        )
+        db.execute(
+            delete(SimilarityRun).where(
+                SimilarityRun.source_proposal_id == proposal.id
+            )
+        )
+        db.execute(
+            delete(ProposalEmbedding).where(
+                ProposalEmbedding.proposal_id == proposal.id
+            )
+        )
+        db.execute(
+            delete(ProposalDNARecord).where(
+                ProposalDNARecord.proposal_id == proposal.id
+            )
+        )
+        db.execute(delete(Proposal).where(Proposal.id == proposal.id))
+
+        db.add(
+            AuditEvent(
+                workspace_id=workspace.id,
+                actor_user_id=actor.id,
+                action="proposal_deleted",
+                target_type="proposal",
+                target_id=proposal_id,
+                metadata_json={
+                    "title": proposal_title,
+                    "original_filename": original_filename,
+                    "team_id": team_id,
+                    "actor_role": actor_role.value,
+                    "reason": (reason or "").strip() or None,
+                },
+            )
+        )
+        db.commit()
+
+        # Non-fatal external cleanups (MinIO object + Neo4j node/edges)
+        storage_deleted = False
+        try:
+            storage_deleted = bool(storage.delete_object(storage_key))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Non-fatal object storage delete failed for proposal %s: %s",
+                proposal_id,
+                exc,
+            )
+
+        graph_deleted = GraphService.delete_proposal_nonfatal(
+            workspace_id=workspace.id,
+            proposal_id=proposal_id,
+            settings=settings,
+        )
+
+        # Bounded similarity refresh for previously matched peers so novelty stays accurate
+        refreshed_peer_count = 0
+        if affected_peer_ids:
+            peers = list(
+                db.execute(
+                    select(Proposal).where(
+                        Proposal.id.in_(affected_peer_ids),
+                        Proposal.tenant_id == workspace.slug,
+                        Proposal.status == ProposalStatus.DNA_EXTRACTED,
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for peer in peers:
+                try:
+                    with db.begin_nested():
+                        SimilarityService.run_similarity_for_proposal(
+                            db,
+                            workspace=workspace,
+                            proposal=peer,
+                            settings=settings,
+                            ensure_embeddings=False,
+                        )
+                    refreshed_peer_count += 1
+                except Exception:  # noqa: BLE001
+                    continue
+            if refreshed_peer_count > 0:
+                db.commit()
+
+        return ProposalDeleteResponse(
+            deleted_proposal_id=proposal_id,
+            refreshed_peer_count=refreshed_peer_count,
+            storage_deleted=storage_deleted,
+            graph_deleted=graph_deleted,
+        )

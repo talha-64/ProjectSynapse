@@ -99,6 +99,7 @@ class WorkspaceSummaryLite(BaseModel):
     min_similarity_score_pct: int
     min_team_size: int = 2
     max_team_size: int = 4
+    active_fyp_tenure: str = "Fall 2026"
     allow_upload_without_supervisor: bool = False
 
 

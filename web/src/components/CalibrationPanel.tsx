@@ -11,6 +11,7 @@ import {
   fetchCalibrationConfig,
   updateCalibrationDraft,
   type CalibrationConfig,
+  type FactorKey,
 } from "../api/similarity";
 import { ApiError } from "../api/client";
 
@@ -19,21 +20,48 @@ interface CalibrationPanelProps {
   onApplied?: (replayedCount: number) => void;
 }
 
-interface DraftPct {
-  semantic: number;
-  problem: number;
-  architecture: number;
-  tech_stack: number;
-  graph_lineage: number;
-}
+type DraftPct = Record<FactorKey, number>;
+
+const DEFAULT_DRAFT_PCT: DraftPct = {
+  semantic: 20,
+  problem_statement: 15,
+  proposed_solution: 15,
+  objectives: 10,
+  research_questions: 5,
+  key_features: 10,
+  architecture: 10,
+  tech_stack: 10,
+  datasets_inputs: 5,
+  graph_lineage: 0,
+};
 
 function toPct(w: CalibrationConfig["draft_weights"]): DraftPct {
   return {
-    semantic: Math.round(w.semantic * 100),
-    problem: Math.round(w.problem * 100),
-    architecture: Math.round(w.architecture * 100),
-    tech_stack: Math.round(w.tech_stack * 100),
-    graph_lineage: Math.round(w.graph_lineage * 100),
+    semantic: Math.round((w.semantic ?? 0) * 100),
+    problem_statement: Math.round((w.problem_statement ?? 0) * 100),
+    proposed_solution: Math.round((w.proposed_solution ?? 0) * 100),
+    objectives: Math.round((w.objectives ?? 0) * 100),
+    research_questions: Math.round((w.research_questions ?? 0) * 100),
+    key_features: Math.round((w.key_features ?? 0) * 100),
+    architecture: Math.round((w.architecture ?? 0) * 100),
+    tech_stack: Math.round((w.tech_stack ?? 0) * 100),
+    datasets_inputs: Math.round((w.datasets_inputs ?? 0) * 100),
+    graph_lineage: Math.round((w.graph_lineage ?? 0) * 100),
+  };
+}
+
+function toWeightsPayload(draft: DraftPct, graphLocked: boolean) {
+  return {
+    semantic: draft.semantic / 100,
+    problem_statement: draft.problem_statement / 100,
+    proposed_solution: draft.proposed_solution / 100,
+    objectives: draft.objectives / 100,
+    research_questions: draft.research_questions / 100,
+    key_features: draft.key_features / 100,
+    architecture: draft.architecture / 100,
+    tech_stack: draft.tech_stack / 100,
+    datasets_inputs: draft.datasets_inputs / 100,
+    graph_lineage: graphLocked ? 0 : draft.graph_lineage / 100,
   };
 }
 
@@ -42,13 +70,7 @@ export function CalibrationPanel({
   onApplied,
 }: CalibrationPanelProps) {
   const [config, setConfig] = useState<CalibrationConfig | null>(null);
-  const [draft, setDraft] = useState<DraftPct>({
-    semantic: 40,
-    problem: 30,
-    architecture: 30,
-    tech_stack: 0,
-    graph_lineage: 0,
-  });
+  const [draft, setDraft] = useState<DraftPct>(DEFAULT_DRAFT_PCT);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
@@ -77,17 +99,27 @@ export function CalibrationPanel({
     void loadConfig();
   }, [loadConfig]);
 
+  const graphLocked = config?.graph_lineage_locked ?? true;
+
   const totalPct =
     draft.semantic +
-    draft.problem +
+    draft.problem_statement +
+    draft.proposed_solution +
+    draft.objectives +
+    draft.research_questions +
+    draft.key_features +
     draft.architecture +
     draft.tech_stack +
-    draft.graph_lineage;
+    draft.datasets_inputs +
+    (graphLocked ? 0 : draft.graph_lineage);
   const isValidTotal = totalPct === 100;
 
-  const setFactor = (key: keyof DraftPct, raw: number) => {
-    if (key === "graph_lineage") return;
-    const clamped = Math.max(0, Math.min(100, Math.round(Number.isNaN(raw) ? 0 : raw)));
+  const setFactor = (key: FactorKey, raw: number) => {
+    if (key === "graph_lineage" && graphLocked) return;
+    const clamped = Math.max(
+      0,
+      Math.min(100, Math.round(Number.isNaN(raw) ? 0 : raw))
+    );
     setDraft((prev) => ({ ...prev, [key]: clamped }));
     setNotice(null);
     setError(null);
@@ -106,13 +138,9 @@ export function CalibrationPanel({
     setError(null);
     setNotice(null);
     try {
-      const updated = await updateCalibrationDraft({
-        semantic: draft.semantic / 100,
-        problem: draft.problem / 100,
-        architecture: draft.architecture / 100,
-        tech_stack: draft.tech_stack / 100,
-        graph_lineage: 0,
-      });
+      const updated = await updateCalibrationDraft(
+        toWeightsPayload(draft, graphLocked)
+      );
       setConfig(updated);
       setDraft(toPct(updated.draft_weights));
       setNotice("Draft weights saved. Replay is pending until you apply.");
@@ -133,14 +161,7 @@ export function CalibrationPanel({
     setError(null);
     setNotice(null);
     try {
-      // Save draft first if user edited locally without clicking Save Draft
-      await updateCalibrationDraft({
-        semantic: draft.semantic / 100,
-        problem: draft.problem / 100,
-        architecture: draft.architecture / 100,
-        tech_stack: draft.tech_stack / 100,
-        graph_lineage: 0,
-      });
+      await updateCalibrationDraft(toWeightsPayload(draft, graphLocked));
       const result = await applyCalibrationWeights();
       setConfig(result.config);
       setDraft(toPct(result.config.active_weights));
@@ -160,36 +181,62 @@ export function CalibrationPanel({
   };
 
   const rows: Array<{
-    key: keyof DraftPct;
+    key: FactorKey;
     label: string;
     helper: string;
     locked?: boolean;
   }> = [
     {
       key: "semantic",
-      label: "Semantic Embeddings",
-      helper: "Full Proposal DNA pgvector cosine similarity",
+      label: "Semantic DNA",
+      helper: "Full Proposal DNA pgvector HNSW cosine similarity",
     },
     {
-      key: "problem",
-      label: "Problem/Solution Overlap",
-      helper: "Problem Statement & Proposed Solution section cosine",
+      key: "problem_statement",
+      label: "Problem Statement",
+      helper: "Problem Statement section embedding cosine",
+    },
+    {
+      key: "proposed_solution",
+      label: "Proposed Solution",
+      helper: "Proposed Solution section embedding cosine",
+    },
+    {
+      key: "objectives",
+      label: "Objectives",
+      helper: "Project objectives section embedding cosine",
+    },
+    {
+      key: "research_questions",
+      label: "Research Questions",
+      helper: "Research questions section embedding cosine",
+    },
+    {
+      key: "key_features",
+      label: "Key Features",
+      helper: "Core deliverables & features embedding cosine",
     },
     {
       key: "architecture",
       label: "Architecture",
-      helper: "Architecture summary section embedding similarity",
+      helper: "System architecture summary embedding cosine",
     },
     {
       key: "tech_stack",
       label: "Tech Stack",
-      helper: "Separate Jaccard set overlap (0% default; independent of Architecture)",
+      helper: "Normalized Jaccard technology set overlap",
+    },
+    {
+      key: "datasets_inputs",
+      label: "Datasets & Inputs",
+      helper: "Hybrid Jaccard + embedding similarity on datasets/inputs",
     },
     {
       key: "graph_lineage",
       label: "Graph Lineage",
-      helper: config?.graph_lineage_note ?? "Pending Neo4j (Slice 3)",
-      locked: true,
+      helper:
+        config?.graph_lineage_note ?? "Neo4j disabled (NEO4J_ENABLED=false)",
+      locked: graphLocked,
     },
   ];
 
@@ -205,7 +252,7 @@ export function CalibrationPanel({
               Calibrate similarity weights
             </h2>
             <p className="mt-[2px] text-[12px] leading-[18px] text-[#4b5563]">
-              Adjust the 5-factor draft weights before applying them to the
+              Adjust the 10-factor draft weights before applying them to the
               workspace similarity model.
             </p>
           </div>
@@ -224,12 +271,12 @@ export function CalibrationPanel({
           <>
             <div className="divide-y divide-[#e5e7eb] border-y border-[#e5e7eb]">
               {rows.map((row) => {
-                const value = draft[row.key];
+                const value = row.locked ? 0 : draft[row.key];
                 const disabled = !canEdit || Boolean(row.locked);
                 return (
                   <div
                     key={row.key}
-                    className="flex flex-col gap-[6px] py-[10px] sm:flex-row sm:items-center sm:gap-[10px]"
+                    className="flex flex-col gap-[6px] py-[8px] sm:flex-row sm:items-center sm:gap-[10px]"
                   >
                     <div className="min-w-0 sm:w-[172px] sm:shrink-0">
                       <div className="flex items-center gap-[6px]">

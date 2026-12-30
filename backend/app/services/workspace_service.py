@@ -10,6 +10,7 @@ from app.core.security import (
     create_access_token,
     has_permission,
 )
+from app.models.audit import AuditEvent
 from app.models.auth import User, Workspace, WorkspaceMembership, WorkspaceRole
 from app.models.proposal import Proposal
 from app.schemas.auth import WorkspaceSummaryLite
@@ -97,6 +98,7 @@ class WorkspaceService:
             min_similarity_score_pct=workspace.min_similarity_score_pct,
             min_team_size=workspace.min_team_size,
             max_team_size=workspace.max_team_size,
+            active_fyp_tenure=workspace.active_fyp_tenure,
             allow_upload_without_supervisor=bypass_flag,
         )
 
@@ -233,6 +235,7 @@ class WorkspaceService:
                 min_similarity_score_pct=workspace.min_similarity_score_pct,
                 min_team_size=workspace.min_team_size,
                 max_team_size=workspace.max_team_size,
+                active_fyp_tenure=workspace.active_fyp_tenure,
             ),
         )
 
@@ -244,14 +247,38 @@ class WorkspaceService:
         workspace: Workspace,
         role: WorkspaceRole,
         payload: TenantSettingsUpdateRequest,
+        actor: User | None = None,
     ) -> WorkspaceRBACResponse:
         if not has_permission(role, "manage_roles_and_settings"):
             raise WorkspaceAccessError(
                 "Only Tenant Admin users may modify workspace configuration."
             )
+        previous_tenure = workspace.active_fyp_tenure
         workspace.max_upload_size_mb = payload.max_upload_size_mb
         workspace.min_similarity_score_pct = payload.min_similarity_score_pct
+        if payload.active_fyp_tenure is not None:
+            cleaned_tenure = payload.active_fyp_tenure.strip()
+            if len(cleaned_tenure) < 4:
+                raise WorkspaceAccessError(
+                    "Active FYP tenure must be at least 4 characters "
+                    "(e.g., '2026' or '2026–2027')."
+                )
+            workspace.active_fyp_tenure = cleaned_tenure
         db.add(workspace)
+        if actor is not None and workspace.active_fyp_tenure != previous_tenure:
+            db.add(
+                AuditEvent(
+                    workspace_id=workspace.id,
+                    actor_user_id=actor.id,
+                    action="fyp_tenure_updated",
+                    target_type="workspace",
+                    target_id=workspace.id,
+                    metadata_json={
+                        "previous_tenure": previous_tenure,
+                        "active_fyp_tenure": workspace.active_fyp_tenure,
+                    },
+                )
+            )
         db.commit()
         db.refresh(workspace)
         return cls.build_rbac_response(db, workspace=workspace, role=role)

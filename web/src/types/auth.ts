@@ -50,6 +50,7 @@ export interface WorkspaceSummary {
   min_similarity_score_pct: number;
   min_team_size: number;
   max_team_size: number;
+  active_fyp_tenure?: string;
   allow_upload_without_supervisor?: boolean;
 }
 
@@ -102,6 +103,7 @@ export interface TenantSettings {
   min_similarity_score_pct: number;
   min_team_size: number;
   max_team_size: number;
+  active_fyp_tenure?: string;
 }
 
 export interface WorkspaceRBACResponse {
@@ -133,6 +135,8 @@ export interface Team {
   workspace_id: string;
   team_name: string;
   cohort: string;
+  group_number?: number;
+  group_label?: string;
   lead_user_id: string;
   supervisor_user_id: string | null;
   supervisor_name: string | null;
@@ -156,6 +160,7 @@ export interface MyTeamOverview {
   max_team_size: number;
   max_upload_size_mb: number;
   allow_upload_without_supervisor?: boolean;
+  active_fyp_tenure?: string;
 }
 
 export interface AssignedStudentItem {
@@ -165,6 +170,8 @@ export interface AssignedStudentItem {
   registration_id: string | null;
   team_id: string;
   team_name: string;
+  team_group_number?: number;
+  team_group_label?: string;
   team_status: TeamStatus;
   role_in_team: "lead" | "member";
 }
@@ -191,10 +198,24 @@ export interface ProvisionStaffResponse {
   temporary_password: string;
 }
 
+export interface CohortIdSeries {
+  id: string;
+  workspace_id: string;
+  cohort: string;
+  prefix: string;
+  next_sequence: number;
+  zero_pad_width: number;
+  auto_assign_enabled: boolean;
+  next_preview: string;
+  updated_at: string;
+}
+
 export interface GovernanceTeamItem {
   id: string;
   team_name: string;
   cohort: string;
+  group_number?: number;
+  group_label?: string;
   lead_name: string | null;
   status: TeamStatus;
   member_count: number;
@@ -218,6 +239,8 @@ export interface GovernanceStudentItem {
   registration_id: string | null;
   team_id: string | null;
   team_name: string | null;
+  team_group_number?: number | null;
+  team_group_label?: string | null;
   team_status: TeamStatus | null;
   role_in_team: string | null;
   supervisor_user_id: string | null;
@@ -226,8 +249,11 @@ export interface GovernanceStudentItem {
 
 export interface GovernanceOverview {
   can_edit: boolean;
+  can_manage_ids?: boolean;
   active_role: WorkspaceRole;
   is_convener: boolean;
+  active_fyp_tenure?: string;
+  active_id_series?: CohortIdSeries | null;
   teams: GovernanceTeamItem[];
   supervisors: GovernanceSupervisorOption[];
   students: GovernanceStudentItem[];

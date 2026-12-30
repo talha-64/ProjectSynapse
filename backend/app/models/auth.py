@@ -79,6 +79,9 @@ class Workspace(Base):
     min_similarity_score_pct: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
     min_team_size: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
     max_team_size: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
+    active_fyp_tenure: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="Fall 2026"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -174,4 +177,37 @@ class PasswordResetToken(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class CohortIdSeries(Base):
+    """Faculty-evaluator-managed prefix + sequence ID generator per workspace & cohort."""
+
+    __tablename__ = "cohort_id_series"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "cohort",
+            name="uq_cohort_id_series_workspace_cohort",
+        ),
+        Index("ix_cohort_id_series_workspace_cohort", "workspace_id", "cohort"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    cohort: Mapped[str] = mapped_column(String(64), nullable=False)
+    prefix: Mapped[str] = mapped_column(String(32), nullable=False)
+    next_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    zero_pad_width: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    auto_assign_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_by_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )

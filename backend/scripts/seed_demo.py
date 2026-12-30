@@ -126,10 +126,14 @@ def _upsert_team(
         )
     ).scalar_one_or_none()
     if team is None:
+        from app.services.team_service import TeamService
+
+        group_number = TeamService._allocate_next_group_number(db, workspace.id, cohort)
         team = Team(
             workspace_id=workspace.id,
             team_name=team_name,
             cohort=cohort,
+            group_number=group_number,
             lead_user_id=lead.id,
             supervisor_user_id=supervisor.id if supervisor else None,
             join_code=join_code,

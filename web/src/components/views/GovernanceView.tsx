@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2 } from "lucide-react";
 import {
   assignTeamSupervisor,
+  autoAssignStudentRegistrationId,
   getGovernanceOverview,
   updateStudentRegistrationId,
+  upsertCohortIdSeries,
 } from "../../api/governance";
 import type { GovernanceOverview } from "../../types/auth";
 
@@ -20,6 +22,11 @@ export function GovernanceView() {
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [regIdDraft, setRegIdDraft] = useState("");
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [seriesPrefix, setSeriesPrefix] = useState("FYPCS-F26-RG");
+  const [seriesNextSeq, setSeriesNextSeq] = useState(1);
+  const [seriesPadWidth, setSeriesPadWidth] = useState(3);
+  const [seriesAutoAssign, setSeriesAutoAssign] = useState(true);
+  const [savingSeries, setSavingSeries] = useState(false);
 
   const loadOverview = async () => {
     setIsLoading(true);
@@ -27,6 +34,12 @@ export function GovernanceView() {
     try {
       const overview = await getGovernanceOverview();
       setData(overview);
+      if (overview.active_id_series) {
+        setSeriesPrefix(overview.active_id_series.prefix);
+        setSeriesNextSeq(overview.active_id_series.next_sequence);
+        setSeriesPadWidth(overview.active_id_series.zero_pad_width);
+        setSeriesAutoAssign(overview.active_id_series.auto_assign_enabled);
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load governance data."
@@ -115,6 +128,57 @@ export function GovernanceView() {
     }
   };
 
+  const handleSaveIdSeries = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setSavingSeries(true);
+    try {
+      const saved = await upsertCohortIdSeries({
+        cohort: data?.active_fyp_tenure,
+        prefix: seriesPrefix.trim().toUpperCase(),
+        next_sequence: Number(seriesNextSeq),
+        zero_pad_width: Number(seriesPadWidth),
+        auto_assign_enabled: seriesAutoAssign,
+      });
+      setData((prev) => (prev ? { ...prev, active_id_series: saved } : prev));
+      setSeriesPrefix(saved.prefix);
+      setSeriesNextSeq(saved.next_sequence);
+      setSeriesPadWidth(saved.zero_pad_width);
+      setSeriesAutoAssign(saved.auto_assign_enabled);
+      setStatusMessage(
+        `Saved Cohort ID series for ${saved.cohort} (next ID: ${saved.next_preview}).`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to save Cohort ID series."
+      );
+    } finally {
+      setSavingSeries(false);
+    }
+  };
+
+  const handleAutoAssignId = async (userId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setSavingId(userId);
+    try {
+      const updated = await autoAssignStudentRegistrationId(userId);
+      await loadOverview();
+      setStatusMessage(
+        `Auto-assigned Registration ID ${updated.registration_id ?? ""} to ${updated.full_name}.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to auto-assign Registration ID."
+      );
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const filteredStudents = useMemo(() => {
     const all = data?.students ?? [];
     if (studentFilter === "unassigned") {
@@ -144,6 +208,18 @@ export function GovernanceView() {
   }
 
   const canEdit = Boolean(data?.can_edit);
+  const canManageIds = Boolean(
+    data?.can_manage_ids ?? data?.active_role === "faculty_evaluator"
+  );
+  const activeTenure = data?.active_fyp_tenure ?? "Fall 2026";
+  const liveNextPreview = `${seriesPrefix.trim().toUpperCase() || "PREFIX"}${
+    seriesPadWidth > 0
+      ? String(Math.max(1, Number(seriesNextSeq) || 1)).padStart(
+          seriesPadWidth,
+          "0"
+        )
+      : String(Math.max(1, Number(seriesNextSeq) || 1))
+  }`;
   const unassignedCount = (data?.students ?? []).filter(
     (s) => !s.team_id
   ).length;
@@ -216,9 +292,11 @@ export function GovernanceView() {
             className="mt-[1px] h-[15px] w-[15px] shrink-0"
           />
           <span>
-            {canEdit
-              ? "Only an FYP Convener or Tenant Admin can assign supervisors and manage official student IDs."
-              : "Read-only view: your Faculty Evaluator account does not have the is_convener capability enabled."}
+            {!canEdit
+              ? "Read-only view: your Faculty Evaluator account does not have the is_convener capability enabled for supervisor allocation; you can manage Cohort ID Series and Student Registration IDs."
+              : canManageIds
+                ? "Faculty Evaluators manage Cohort ID Series and Student Registration IDs. Convener Evaluators and Tenant Admins assign team supervisors."
+                : "Tenant Admins assign supervisors and configure FYP tenure. Student Registration IDs and Cohort ID Series are managed by Faculty Evaluators (read-only here)."}
           </span>
         </div>
 
@@ -287,7 +365,14 @@ export function GovernanceView() {
                         className="h-[48px] border-b border-[#e5e7eb] last:border-b-0"
                       >
                         <td className="px-[16px] font-semibold text-[#111827]">
-                          {team.team_name}
+                          <div className="flex items-center gap-[6px]">
+                            {team.group_label && (
+                              <span className="rounded-[4px] border border-[#e5e7eb] bg-[#fafafa] px-[6px] py-[1px] text-[10px] font-semibold tabular-nums text-[#4b5563]">
+                                {team.group_label}
+                              </span>
+                            )}
+                            <span>{team.team_name}</span>
+                          </div>
                         </td>
                         <td className="px-[12px] text-[#4b5563]">
                           {team.lead_name ?? "—"}
@@ -351,7 +436,110 @@ export function GovernanceView() {
 
         {/* TAB 2: Individual Students Table */}
         {activeTab === "students" && (
-          <div className="overflow-hidden rounded-[8px] border border-[#e5e7eb] bg-white">
+          <div className="flex flex-col gap-[16px]">
+            {/* Cohort ID Series Configuration Bar */}
+            <form
+              onSubmit={handleSaveIdSeries}
+              data-testid="cohort-id-series-form"
+              className="rounded-[8px] border border-[#e5e7eb] bg-white px-[16px] py-[14px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-[8px] border-b border-[#e5e7eb] pb-[10px]">
+                <div>
+                  <h2 className="text-[13px] font-semibold text-[#111827]">
+                    Cohort ID Series · {activeTenure}
+                  </h2>
+                  <p className="text-[11px] text-[#4b5563]">
+                    {canManageIds
+                      ? "Configure prefix and sequence pattern for automatic and manual student ID allocation."
+                      : "Read-only for Tenant Admin. Faculty Evaluators manage Cohort ID Series."}
+                  </p>
+                </div>
+                <span className="rounded-[4px] border border-[#99f6e4] bg-[#f0fdfa] px-[8px] py-[2px] font-mono text-[11px] font-semibold tabular-nums text-[#0f766e]">
+                  Next: {liveNextPreview}
+                </span>
+              </div>
+              <div className="mt-[10px] grid grid-cols-1 gap-[10px] sm:grid-cols-5 sm:items-end">
+                <div className="flex flex-col gap-[4px] sm:col-span-2">
+                  <label
+                    htmlFor="id-series-prefix"
+                    className="text-[11px] font-medium text-[#111827]"
+                  >
+                    Prefix
+                  </label>
+                  <input
+                    id="id-series-prefix"
+                    type="text"
+                    disabled={!canManageIds || savingSeries}
+                    value={seriesPrefix}
+                    onChange={(e) => setSeriesPrefix(e.target.value.toUpperCase())}
+                    placeholder="FYPCS-F26-RG"
+                    className="h-[32px] rounded-[6px] border border-[#e5e7eb] px-[8px] font-mono text-[12px] text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-[#fafafa] disabled:text-[#4b5563]"
+                  />
+                </div>
+                <div className="flex flex-col gap-[4px]">
+                  <label
+                    htmlFor="id-series-next-seq"
+                    className="text-[11px] font-medium text-[#111827]"
+                  >
+                    Next sequence
+                  </label>
+                  <input
+                    id="id-series-next-seq"
+                    type="number"
+                    min={1}
+                    max={999999}
+                    disabled={!canManageIds || savingSeries}
+                    value={seriesNextSeq}
+                    onChange={(e) => setSeriesNextSeq(Number(e.target.value))}
+                    className="h-[32px] rounded-[6px] border border-[#e5e7eb] px-[8px] tabular-nums text-[12px] text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-[#fafafa] disabled:text-[#4b5563]"
+                  />
+                </div>
+                <div className="flex flex-col gap-[4px]">
+                  <label
+                    htmlFor="id-series-pad"
+                    className="text-[11px] font-medium text-[#111827]"
+                  >
+                    Zero-pad
+                  </label>
+                  <select
+                    id="id-series-pad"
+                    disabled={!canManageIds || savingSeries}
+                    value={seriesPadWidth}
+                    onChange={(e) => setSeriesPadWidth(Number(e.target.value))}
+                    className="h-[32px] rounded-[6px] border border-[#e5e7eb] bg-white px-[8px] tabular-nums text-[12px] text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-[#fafafa] disabled:text-[#4b5563]"
+                  >
+                    {[0, 2, 3, 4, 5, 6].map((w) => (
+                      <option key={w} value={w}>
+                        {w === 0 ? "None" : `${w} digits`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-[8px]">
+                  <label className="inline-flex items-center gap-[6px] text-[11px] font-medium text-[#111827]">
+                    <input
+                      type="checkbox"
+                      disabled={!canManageIds || savingSeries}
+                      checked={seriesAutoAssign}
+                      onChange={(e) => setSeriesAutoAssign(e.target.checked)}
+                      className="h-[14px] w-[14px] rounded border-[#e5e7eb]"
+                    />
+                    Auto
+                  </label>
+                  {canManageIds && (
+                    <button
+                      type="submit"
+                      disabled={savingSeries}
+                      className="inline-flex h-[32px] items-center rounded-[6px] bg-[#2563eb] px-[10px] text-[11px] font-semibold text-white hover:bg-[#1d4ed8] disabled:opacity-50"
+                    >
+                      {savingSeries ? "Saving..." : "Save Series"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </form>
+
+            <div className="overflow-hidden rounded-[8px] border border-[#e5e7eb] bg-white">
             <div className="flex flex-wrap items-center justify-between gap-[10px] border-b border-[#e5e7eb] px-[16px] py-[12px]">
               <div>
                 <h2 className="text-[14px] font-semibold text-[#111827]">
@@ -402,7 +590,7 @@ export function GovernanceView() {
                     <th className="px-[12px]">Team</th>
                     <th className="px-[12px]">Supervisor</th>
                     <th className="px-[12px]">Official Registration ID</th>
-                    {canEdit && (
+                    {canManageIds && (
                       <th className="px-[16px] text-right">Action</th>
                     )}
                   </tr>
@@ -411,7 +599,7 @@ export function GovernanceView() {
                   {filteredStudents.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={canEdit ? 5 : 4}
+                        colSpan={canManageIds ? 5 : 4}
                         className="px-[16px] py-[20px] text-center text-[#4b5563]"
                       >
                         No students match this filter.
@@ -436,6 +624,11 @@ export function GovernanceView() {
                           <td className="px-[12px]">
                             {stu.team_name ? (
                               <span className="text-[#111827]">
+                                {stu.team_group_label && (
+                                  <span className="mr-[5px] rounded-[4px] border border-[#e5e7eb] bg-[#fafafa] px-[5px] py-[1px] text-[10px] font-semibold tabular-nums text-[#4b5563]">
+                                    {stu.team_group_label}
+                                  </span>
+                                )}
                                 {stu.team_name}
                                 {stu.role_in_team ? (
                                   <span className="ml-[5px] text-[11px] capitalize text-[#4b5563]">
@@ -472,7 +665,7 @@ export function GovernanceView() {
                               </span>
                             )}
                           </td>
-                          {canEdit && (
+                          {canManageIds && (
                             <td className="px-[16px] text-right">
                               {isEditing ? (
                                 <div className="inline-flex items-center gap-[6px]">
@@ -498,16 +691,33 @@ export function GovernanceView() {
                                   </button>
                                 </div>
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingStudentId(stu.user_id);
-                                    setRegIdDraft(stu.registration_id ?? "");
-                                  }}
-                                  className="rounded-[6px] border border-[#e5e7eb] px-[10px] py-[4px] text-[11px] font-medium text-[#111827] hover:bg-[#fafafa]"
-                                >
-                                  {stu.registration_id ? "Edit ID" : "Assign ID"}
-                                </button>
+                                <div className="inline-flex items-center gap-[6px]">
+                                  {!stu.registration_id &&
+                                    data?.active_id_series && (
+                                      <button
+                                        type="button"
+                                        disabled={savingId === stu.user_id}
+                                        onClick={() =>
+                                          void handleAutoAssignId(stu.user_id)
+                                        }
+                                        className="rounded-[6px] border border-[#99f6e4] bg-[#f0fdfa] px-[8px] py-[4px] text-[11px] font-medium text-[#0f766e] hover:bg-[#ccfbf1]"
+                                      >
+                                        Auto-Assign
+                                      </button>
+                                    )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingStudentId(stu.user_id);
+                                      setRegIdDraft(stu.registration_id ?? "");
+                                    }}
+                                    className="rounded-[6px] border border-[#e5e7eb] px-[10px] py-[4px] text-[11px] font-medium text-[#111827] hover:bg-[#fafafa]"
+                                  >
+                                    {stu.registration_id
+                                      ? "Edit ID"
+                                      : "Assign ID"}
+                                  </button>
+                                </div>
                               )}
                             </td>
                           )}
@@ -517,6 +727,7 @@ export function GovernanceView() {
                   )}
                 </tbody>
               </table>
+            </div>
             </div>
           </div>
         )}

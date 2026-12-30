@@ -37,6 +37,7 @@ export async function getWorkspaceRBAC(): Promise<WorkspaceRBACResponse> {
 export async function updateWorkspaceSettings(payload: {
   max_upload_size_mb: number;
   min_similarity_score_pct: number;
+  active_fyp_tenure?: string;
 }): Promise<WorkspaceRBACResponse> {
   const response = await apiFetch("/api/v1/workspaces/current/settings", {
     method: "PATCH",

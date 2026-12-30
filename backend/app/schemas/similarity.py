@@ -20,6 +20,24 @@ class SnippetComparison(BaseModel):
     source_solution_excerpt: str = ""
     target_solution_excerpt: str = ""
     shared_phrases: list[str] = Field(default_factory=list)
+    shared_concepts: list[str] = Field(default_factory=list)
+    shared_tools: list[str] = Field(default_factory=list)
+    shared_datasets: list[str] = Field(default_factory=list)
+
+
+class FactorScores(BaseModel):
+    """Per-factor similarity scores in [0.0, 1.0]; None when a section/source is missing."""
+
+    semantic: float | None = Field(default=None, ge=0.0, le=1.0)
+    problem_statement: float | None = Field(default=None, ge=0.0, le=1.0)
+    proposed_solution: float | None = Field(default=None, ge=0.0, le=1.0)
+    objectives: float | None = Field(default=None, ge=0.0, le=1.0)
+    research_questions: float | None = Field(default=None, ge=0.0, le=1.0)
+    key_features: float | None = Field(default=None, ge=0.0, le=1.0)
+    architecture: float | None = Field(default=None, ge=0.0, le=1.0)
+    tech_stack: float | None = Field(default=None, ge=0.0, le=1.0)
+    datasets_inputs: float | None = Field(default=None, ge=0.0, le=1.0)
+    graph_lineage: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class SimilarityMatchResponse(BaseModel):
@@ -32,11 +50,14 @@ class SimilarityMatchResponse(BaseModel):
     target_cohort: str
     target_code: str
     composite_score: float = Field(ge=0.0, le=1.0)
+    # Legacy 5 scalar fields preserved in sync for backward compatibility
     semantic_score: float = Field(ge=0.0, le=1.0)
     problem_score: float = Field(ge=0.0, le=1.0)
     architecture_score: float = Field(ge=0.0, le=1.0)
     tech_stack_score: float = Field(ge=0.0, le=1.0)
     graph_lineage_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Full 10-factor nullable breakdown
+    factor_scores: FactorScores = Field(default_factory=FactorScores)
     assessment: SimilarityAssessment
     verdict_note: str | None = None
     decided_by_user_id: str | None = None
@@ -53,6 +74,7 @@ class SimilarityReportResponse(BaseModel):
     uploaded_by_name: str | None = None
     team_id: str | None = None
     team_name: str | None = None
+    team_group_label: str | None = None
     supervisor_name: str | None = None
     status: Literal["completed", "pending"]
     run_id: str | None = None
@@ -76,23 +98,31 @@ class VerdictUpdateRequest(BaseModel):
 
 
 class CalibrationWeights(BaseModel):
-    semantic: float = Field(default=0.40, ge=0.0, le=1.0)
-    problem: float = Field(default=0.30, ge=0.0, le=1.0)
-    architecture: float = Field(default=0.30, ge=0.0, le=1.0)
-    tech_stack: float = Field(default=0.0, ge=0.0, le=1.0)
-    graph_lineage: float = Field(default=0.0, ge=0.0, le=1.0)
+    """10-factor normalized calibration weights (must sum to 1.00 / 100%)."""
+
+    semantic: float = Field(default=0.20, ge=0.0, le=1.0)
+    problem_statement: float = Field(default=0.15, ge=0.0, le=1.0)
+    proposed_solution: float = Field(default=0.15, ge=0.0, le=1.0)
+    objectives: float = Field(default=0.10, ge=0.0, le=1.0)
+    research_questions: float = Field(default=0.05, ge=0.0, le=1.0)
+    key_features: float = Field(default=0.10, ge=0.0, le=1.0)
+    architecture: float = Field(default=0.10, ge=0.0, le=1.0)
+    tech_stack: float = Field(default=0.10, ge=0.0, le=1.0)
+    datasets_inputs: float = Field(default=0.05, ge=0.0, le=1.0)
+    graph_lineage: float = Field(default=0.00, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
-    def validate_sum_and_graph_lock(self) -> CalibrationWeights:
-        if self.graph_lineage > 0.0:
-            raise ValueError(
-                "graph_lineage weight is locked at 0% until Neo4j (Slice 3) is enabled."
-            )
+    def validate_sum(self) -> CalibrationWeights:
         total = (
             self.semantic
-            + self.problem
+            + self.problem_statement
+            + self.proposed_solution
+            + self.objectives
+            + self.research_questions
+            + self.key_features
             + self.architecture
             + self.tech_stack
+            + self.datasets_inputs
             + self.graph_lineage
         )
         if abs(total - 1.0) > 0.005:
@@ -109,9 +139,9 @@ class CalibrationConfigResponse(BaseModel):
     version: int
     replay_pending: bool
     graph_lineage_locked: bool = True
-    graph_lineage_note: str = "Pending Neo4j (Slice 3)"
+    graph_lineage_note: str = "Neo4j disabled (NEO4J_ENABLED=false)"
     tech_stack_note: str = (
-        "Separate normalized Jaccard factor (0% default; adjustable independently of Architecture)."
+        "Normalized Jaccard set overlap (null-safe when omitted from Proposal DNA)."
     )
     flagged_count_current: int = 0
     flagged_count_draft_estimate: int = 0

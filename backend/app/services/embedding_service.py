@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
+import time
 from typing import Any, Protocol
 
 import httpx
@@ -18,6 +20,8 @@ from app.models.similarity import (
 )
 from app.schemas.proposal import ProposalStatus
 from app.schemas.proposal_dna import ProposalDNA
+
+logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#._-]{1,}")
 _STOPWORDS = frozenset(
@@ -137,6 +141,13 @@ class DeterministicLocalEmbedder:
         features: list[tuple[str, float]] = []
         for tok in tokens:
             features.append((f"u:{tok}", 1.0))
+            if len(tok) >= 4:
+                # Character 3-grams and 4-grams capture morphological/domain-stem overlap
+                # (e.g. cyber/cybersecurity, detect/detection, respond/response).
+                for i in range(len(tok) - 2):
+                    features.append((f"c3:{tok[i : i + 3]}", 0.35))
+                for i in range(len(tok) - 3):
+                    features.append((f"c4:{tok[i : i + 4]}", 0.25))
         for i in range(len(tokens) - 1):
             features.append((f"b:{tokens[i]}_{tokens[i + 1]}", 1.5))
 
@@ -204,7 +215,85 @@ class OpenAICompatibleEmbedder:
         return self._fallback.embed_texts(texts)
 
 
+class GeminiEmbedder:
+    """Optional Gemini embedding provider with non-fatal fallback to local embedder."""
+
+    DEFAULT_MODEL = "gemini-embedding-001"
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._dimension = settings.EMBEDDING_DIMENSION
+        configured_model = (settings.EMBEDDING_MODEL or "").strip()
+        if not configured_model or configured_model == "synapse-local-hash-v1":
+            self._model_name = self.DEFAULT_MODEL
+        else:
+            self._model_name = configured_model
+        self._fallback = DeterministicLocalEmbedder(
+            dimension=self._dimension, model_name="synapse-local-hash-v1"
+        )
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        if not self._settings.LLM_API_KEY:
+            return self._fallback.embed_texts(texts)
+
+        model_id = self._model_name.removeprefix("models/")
+        base_url = (
+            self._settings.LLM_BASE_URL
+            or "https://generativelanguage.googleapis.com/v1beta"
+        ).rstrip("/")
+        url = f"{base_url}/models/{model_id}:batchEmbedContents"
+        requests_payload = [
+            {
+                "model": f"models/{model_id}",
+                "content": {"parts": [{"text": text}]},
+                "outputDimensionality": self._dimension,
+            }
+            for text in texts
+        ]
+        try:
+            response = httpx.post(
+                url,
+                headers={
+                    "x-goog-api-key": self._settings.LLM_API_KEY,
+                    "Content-Type": "application/json",
+                },
+                json={"requests": requests_payload},
+                timeout=self._settings.LLM_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            embeddings = payload.get("embeddings", [])
+            vectors: list[list[float]] = []
+            for item in embeddings:
+                raw = [float(x) for x in item.get("values", [])]
+                if len(raw) >= self._dimension:
+                    raw = raw[: self._dimension]
+                else:
+                    raw = raw + [0.0] * (self._dimension - len(raw))
+                vectors.append(_normalize_vector(raw))
+            if len(vectors) == len(texts):
+                return vectors
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Gemini embedding request failed (%s); falling back to local embedder.",
+                type(exc).__name__,
+            )
+        return self._fallback.embed_texts(texts)
+
+
 def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
+    if settings.EMBEDDING_PROVIDER == "gemini" and settings.LLM_API_KEY:
+        return GeminiEmbedder(settings)
     if settings.EMBEDDING_PROVIDER == "openai_compatible" and settings.LLM_API_KEY:
         return OpenAICompatibleEmbedder(settings)
     return DeterministicLocalEmbedder(
@@ -213,38 +302,64 @@ def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
     )
 
 
-def extract_section_texts(dna: ProposalDNA | dict[str, Any]) -> dict[str, str]:
-    """Build canonical section strings from a ProposalDNA payload."""
+def _clean_text(value: str | None) -> str | None:
+    cleaned = " ".join((value or "").split()).strip()
+    return cleaned if cleaned else None
+
+
+def _clean_list_text(items: list[str] | None) -> str | None:
+    if not items:
+        return None
+    parts = [" ".join(str(x).split()).strip() for x in items if str(x).strip()]
+    return "; ".join(parts) if parts else None
+
+
+def extract_section_texts(dna: ProposalDNA | dict[str, Any]) -> dict[str, str | None]:
+    """Build canonical section strings from ProposalDNA without silent padding.
+
+    Returns `None` for any missing/empty section so callers never embed or compare
+    synthetic fallback vectors.
+    """
     parsed = dna if isinstance(dna, ProposalDNA) else ProposalDNA.model_validate(dna)
-    tech_text = ", ".join(parsed.tech_stack)
-    features_text = "; ".join(parsed.key_features)
-    objectives_text = "; ".join(parsed.objectives)
+    problem_text = _clean_text(parsed.problem_statement)
+    solution_text = _clean_text(parsed.proposed_solution)
+    objectives_text = _clean_list_text(parsed.objectives)
+    rq_text = _clean_list_text(parsed.research_questions)
+    features_text = _clean_list_text(parsed.key_features)
+    arch_text = _clean_text(parsed.architecture_summary)
+    datasets_text = _clean_list_text(parsed.datasets_or_inputs)
+    tech_text = ", ".join(t.strip() for t in parsed.tech_stack if t and t.strip()) or None
 
     full_text = " ".join(
         part
         for part in [
-            parsed.title,
-            parsed.domain,
-            parsed.problem_statement,
-            parsed.proposed_solution,
-            parsed.architecture_summary,
-            features_text,
+            _clean_text(parsed.title),
+            _clean_text(parsed.domain),
+            problem_text,
+            solution_text,
             objectives_text,
+            rq_text,
+            features_text,
+            arch_text,
             tech_text,
+            datasets_text,
         ]
         if part
     )
     return {
-        "full": full_text,
-        "problem_statement": parsed.problem_statement,
-        "proposed_solution": parsed.proposed_solution,
-        "architecture_summary": f"{parsed.architecture_summary} {features_text}".strip(),
-        "tech_stack": tech_text or parsed.domain,
+        "full": full_text or parsed.title,
+        "problem_statement": problem_text,
+        "proposed_solution": solution_text,
+        "objectives": objectives_text,
+        "research_questions": rq_text,
+        "key_features": features_text,
+        "architecture_summary": arch_text,
+        "datasets_or_inputs": datasets_text,
     }
 
 
 class EmbeddingService:
-    """Manages idempotent upserts of section-level proposal embeddings."""
+    """Manages idempotent upserts of non-empty section-level proposal embeddings."""
 
     @staticmethod
     def embed_proposal(
@@ -258,16 +373,29 @@ class EmbeddingService:
     ) -> list[ProposalEmbedding]:
         embedder = provider or build_embedding_provider(settings)
         section_texts = extract_section_texts(dna)
-        ordered_keys = list(EMBEDDING_SECTIONS)
-        vectors = embedder.embed_texts([section_texts[k] for k in ordered_keys])
-
-        # Remove any stale/unknown section keys to prevent orphan rows on re-ingestion.
-        db.execute(
-            delete(ProposalEmbedding).where(
-                ProposalEmbedding.proposal_id == proposal_id,
-                ProposalEmbedding.section_key.notin_(ordered_keys),
-            )
+        present_keys = [
+            key for key in EMBEDDING_SECTIONS if section_texts.get(key) is not None
+        ]
+        vectors = (
+            embedder.embed_texts([str(section_texts[k]) for k in present_keys])
+            if present_keys
+            else []
         )
+
+        # Remove stale/now-empty section rows so missing sections never leave fake vectors.
+        if present_keys:
+            db.execute(
+                delete(ProposalEmbedding).where(
+                    ProposalEmbedding.proposal_id == proposal_id,
+                    ProposalEmbedding.section_key.notin_(present_keys),
+                )
+            )
+        else:
+            db.execute(
+                delete(ProposalEmbedding).where(
+                    ProposalEmbedding.proposal_id == proposal_id
+                )
+            )
 
         existing_rows = {
             row.section_key: row
@@ -281,7 +409,7 @@ class EmbeddingService:
         }
 
         saved: list[ProposalEmbedding] = []
-        for section_key, vector in zip(ordered_keys, vectors, strict=True):
+        for section_key, vector in zip(present_keys, vectors, strict=True):
             row = existing_rows.get(section_key)
             if row is None:
                 row = ProposalEmbedding(
@@ -300,6 +428,74 @@ class EmbeddingService:
 
         db.flush()
         return saved
+
+    @staticmethod
+    def ensure_ten_factor_embeddings(
+        db: Session,
+        *,
+        workspace_id: str,
+        proposal_ids: list[str],
+        settings: Settings,
+        max_backfill: int = 50,
+        provider: EmbeddingProvider | None = None,
+    ) -> int:
+        """Lazily backfill only proposals missing newly added non-empty section keys.
+
+        Strictly bounded by `max_backfill` and skips proposals whose non-empty section
+        keys are already present in `proposal_embeddings` to keep replay latency low.
+        """
+        if not proposal_ids or max_backfill <= 0:
+            return 0
+
+        t0 = time.perf_counter()
+        existing_keys_by_prop: dict[str, set[str]] = {pid: set() for pid in proposal_ids}
+        for pid, skey in db.execute(
+            select(ProposalEmbedding.proposal_id, ProposalEmbedding.section_key).where(
+                ProposalEmbedding.workspace_id == workspace_id,
+                ProposalEmbedding.proposal_id.in_(proposal_ids),
+            )
+        ).all():
+            existing_keys_by_prop.setdefault(str(pid), set()).add(str(skey))
+
+        dna_rows = (
+            db.execute(
+                select(ProposalDNARecord).where(
+                    ProposalDNARecord.proposal_id.in_(proposal_ids)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        backfilled = 0
+        for dna_rec in dna_rows:
+            if backfilled >= max_backfill:
+                break
+            texts = extract_section_texts(dna_rec.dna_payload)
+            expected = {k for k in EMBEDDING_SECTIONS if texts.get(k) is not None}
+            current = existing_keys_by_prop.get(dna_rec.proposal_id, set())
+            if expected.issubset(current) and "tech_stack" not in current:
+                continue
+            EmbeddingService.embed_proposal(
+                db,
+                workspace_id=workspace_id,
+                proposal_id=dna_rec.proposal_id,
+                dna=dna_rec.dna_payload,
+                settings=settings,
+                provider=provider,
+            )
+            backfilled += 1
+
+        if backfilled > 0:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.info(
+                "Backfilled 10-factor section embeddings for %d proposal(s) in workspace %s "
+                "(%.1f ms).",
+                backfilled,
+                workspace_id,
+                elapsed_ms,
+            )
+        return backfilled
 
     @staticmethod
     def backfill_workspace(

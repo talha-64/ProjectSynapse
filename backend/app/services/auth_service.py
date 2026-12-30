@@ -15,6 +15,7 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
+from app.models.audit import AuditEvent
 from app.models.auth import (
     PasswordResetToken,
     RefreshToken,
@@ -138,17 +139,46 @@ class AuthService:
         db.flush()
 
         default_ws = WorkspaceService.ensure_default_workspace(db, settings)
+        from app.services.governance_service import GovernanceService
+
+        allocated_id = GovernanceService.allocate_next_cohort_id(
+            db,
+            workspace=default_ws,
+            cohort=default_ws.active_fyp_tenure,
+            require_auto_assign=True,
+        )
+        if allocated_id is not None:
+            user.registration_id = allocated_id
+            db.add(user)
+
         membership = WorkspaceMembership(
             user_id=user.id,
             workspace_id=default_ws.id,
             role=WorkspaceRole.STUDENT_SUBMITTER,
             is_convener=False,
-            registration_id=None,
+            registration_id=allocated_id,
             invite_status="accepted",
             credentials_status="active",
         )
         db.add(membership)
         db.flush()
+
+        if allocated_id is not None:
+            db.add(
+                AuditEvent(
+                    workspace_id=default_ws.id,
+                    actor_user_id=user.id,
+                    action="id_assigned",
+                    target_type="user",
+                    target_id=user.id,
+                    metadata_json={
+                        "registration_id": allocated_id,
+                        "cohort": default_ws.active_fyp_tenure,
+                        "source": "auto_signup",
+                    },
+                )
+            )
+            db.flush()
 
         response, _ = cls._issue_session_tokens(
             db,

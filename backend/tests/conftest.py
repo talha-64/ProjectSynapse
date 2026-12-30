@@ -362,10 +362,13 @@ def create_active_team(
     """Seed a team (Active when supervisor is provided, else Forming/Awaiting)."""
     from app.services.team_service import TeamService
 
+    cohort = workspace.active_fyp_tenure or "Fall 2026"
+    group_number = TeamService._allocate_next_group_number(db, workspace.id, cohort)
     team = Team(
         workspace_id=workspace.id,
         team_name=team_name,
-        cohort="Fall 2026",
+        cohort=cohort,
+        group_number=group_number,
         lead_user_id=lead.id,
         supervisor_user_id=supervisor.id if supervisor else None,
         join_code=join_code or TeamService.generate_unique_join_code(db, workspace.id),

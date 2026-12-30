@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
+import { AlertCircle, ArrowLeft, ChevronDown, ChevronRight, Trash2 } from "lucide-react";
 import downloadIcon from "../assets/figma/download.svg";
 import infoTealIcon from "../assets/figma/info-teal.svg";
 import shieldVerifiedIcon from "../assets/figma/shield-verified.svg";
@@ -10,6 +10,8 @@ export interface ProposalDNAViewerProps {
   proposal: ProposalDetail | null;
   onExportDna?: () => void;
   onBackToList?: () => void;
+  canDelete?: boolean;
+  onDeleteProposal?: (proposalId: string, reason?: string) => Promise<void>;
 }
 
 type SectionKey =
@@ -46,7 +48,12 @@ export function ProposalDNAViewer({
   proposal,
   onExportDna,
   onBackToList,
+  canDelete = false,
+  onDeleteProposal,
 }: ProposalDNAViewerProps) {
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [isDeleting, setIsDeleting] = useState(false);
   const sectionRefs = useRef<Record<SectionKey, HTMLElement | null>>({
     problem: null,
     solution: null,
@@ -205,8 +212,77 @@ export function ProposalDNAViewer({
                   {allCollapsed ? "Expand all" : "Collapse all"}
                 </button>
               )}
+
+              {canDelete && onDeleteProposal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteReason("");
+                    setConfirmDeleteOpen(true);
+                  }}
+                  className="inline-flex h-[26px] items-center gap-[5px] rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-[8px] text-[11px] font-semibold leading-[16px] text-[#991b1b] transition hover:bg-[#fee2e2]"
+                >
+                  <Trash2
+                    aria-hidden="true"
+                    strokeWidth={1.5}
+                    className="h-[12px] w-[12px]"
+                  />
+                  <span>Delete</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {confirmDeleteOpen && canDelete && onDeleteProposal && (
+            <div
+              role="dialog"
+              aria-label="Confirm proposal deletion"
+              className="mt-[4px] rounded-[6px] border border-[#fecaca] bg-[#fef2f2] p-[12px] text-[12px]"
+            >
+              <p className="font-semibold text-[#991b1b]">
+                Permanently delete &ldquo;{proposal.dna?.title || proposal.original_filename}&rdquo;?
+              </p>
+              <p className="mt-[2px] text-[11px] text-[#7f1d1d]">
+                This removes the proposal record, extracted DNA, section embeddings,
+                similarity matches, stored PDF, and recalculates affected peer novelty scores.
+              </p>
+              <input
+                type="text"
+                aria-label="Deletion reason"
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="Optional reason for audit log..."
+                className="mt-[8px] h-[30px] w-full rounded-[6px] border border-[#fecaca] bg-white px-[8px] text-[12px] text-[#111827] placeholder:text-[#9ca3af] focus:border-[#991b1b] focus:outline-none"
+              />
+              <div className="mt-[8px] flex items-center justify-end gap-[8px]">
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setConfirmDeleteOpen(false)}
+                  className="h-[28px] rounded-[6px] border border-[#e5e7eb] bg-white px-[10px] text-[11px] font-medium text-[#4b5563] hover:text-[#111827]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={async () => {
+                    setIsDeleting(true);
+                    try {
+                      await onDeleteProposal(proposal.id, deleteReason.trim() || undefined);
+                      setConfirmDeleteOpen(false);
+                      setDeleteReason("");
+                    } finally {
+                      setIsDeleting(false);
+                    }
+                  }}
+                  className="h-[28px] rounded-[6px] bg-[#991b1b] px-[10px] text-[11px] font-semibold text-white hover:bg-[#7f1d1d] disabled:opacity-50"
+                >
+                  {isDeleting ? "Deleting..." : "Confirm Delete"}
+                </button>
+              </div>
+            </div>
+          )}
 
           {dna && (
             <div

@@ -136,7 +136,7 @@ def test_deterministic_embeddings_upsert_and_cosine_ordering(db_session: Session
         .scalar_one()
         .dna_payload
     )
-    # Re-embed same proposal and ensure exact 5 section rows (zero orphans)
+    # Re-embed same proposal and ensure exact 8 non-empty section rows (zero orphans)
     EmbeddingService.embed_proposal(
         db_session,
         workspace_id=ws.id,
@@ -152,7 +152,7 @@ def test_deterministic_embeddings_upsert_and_cosine_ordering(db_session: Session
         .scalars()
         .all()
     )
-    assert len(rows) == 5
+    assert len(rows) == 8
 
 
 def test_similarity_scoping_verdicts_and_calibration_lifecycle(
@@ -286,11 +286,23 @@ def test_similarity_scoping_verdicts_and_calibration_lifecycle(
     top_match = rep["matches"][0]
     assert top_match["target_title"] == "Smart Thesis Repository"
     assert top_match["graph_lineage_score"] == 0.0
-    # Verify default 40/30/30 composite formula
+    assert top_match["factor_scores"]["graph_lineage"] is None
+    # Verify default 10-factor composite formula (20/15/15/10/5/10/10/10/5/0)
+    fs = top_match["factor_scores"]
+    default_weights = {
+        "semantic": 0.20,
+        "problem_statement": 0.15,
+        "proposed_solution": 0.15,
+        "objectives": 0.10,
+        "research_questions": 0.05,
+        "key_features": 0.10,
+        "architecture": 0.10,
+        "tech_stack": 0.10,
+        "datasets_inputs": 0.05,
+    }
+    w_sum = sum(w for k, w in default_weights.items() if fs[k] is not None)
     expected_comp = round(
-        0.40 * top_match["semantic_score"]
-        + 0.30 * top_match["problem_score"]
-        + 0.30 * top_match["architecture_score"],
+        sum(fs[k] * w for k, w in default_weights.items() if fs[k] is not None) / w_sum,
         4,
     )
     assert abs(top_match["composite_score"] - expected_comp) <= 0.001
@@ -375,34 +387,34 @@ def test_similarity_scoping_verdicts_and_calibration_lifecycle(
     )
     assert len(verdict_events) == 1
 
-    # 5. Calibration validation & apply/replay
+    # 5. Calibration validation & apply/replay (10-factor)
+    valid_ten_weights = {
+        "semantic": 0.25,
+        "problem_statement": 0.15,
+        "proposed_solution": 0.10,
+        "objectives": 0.10,
+        "research_questions": 0.05,
+        "key_features": 0.10,
+        "architecture": 0.10,
+        "tech_stack": 0.10,
+        "datasets_inputs": 0.05,
+        "graph_lineage": 0.0,
+    }
     # Sum != 100% -> 422
     assert (
         client.patch(
             "/api/v1/workspaces/current/calibration/draft",
             headers=h_eval,
-            json={
-                "semantic": 0.50,
-                "problem": 0.30,
-                "architecture": 0.10,
-                "tech_stack": 0.0,
-                "graph_lineage": 0.0,
-            },
+            json={**valid_ten_weights, "semantic": 0.40},
         ).status_code
         == 422
     )
-    # graph_lineage > 0 -> 422
+    # graph_lineage > 0 when NEO4J_ENABLED=False -> 422
     assert (
         client.patch(
             "/api/v1/workspaces/current/calibration/draft",
             headers=h_eval,
-            json={
-                "semantic": 0.30,
-                "problem": 0.30,
-                "architecture": 0.30,
-                "tech_stack": 0.0,
-                "graph_lineage": 0.10,
-            },
+            json={**valid_ten_weights, "semantic": 0.15, "graph_lineage": 0.10},
         ).status_code
         == 422
     )
@@ -411,13 +423,7 @@ def test_similarity_scoping_verdicts_and_calibration_lifecycle(
         client.patch(
             "/api/v1/workspaces/current/calibration/draft",
             headers=h_stu_a,
-            json={
-                "semantic": 0.35,
-                "problem": 0.25,
-                "architecture": 0.25,
-                "tech_stack": 0.15,
-                "graph_lineage": 0.0,
-            },
+            json=valid_ten_weights,
         ).status_code
         == 403
     )
@@ -426,13 +432,7 @@ def test_similarity_scoping_verdicts_and_calibration_lifecycle(
     draft_resp = client.patch(
         "/api/v1/workspaces/current/calibration/draft",
         headers=h_admin,
-        json={
-            "semantic": 0.35,
-            "problem": 0.25,
-            "architecture": 0.25,
-            "tech_stack": 0.15,
-            "graph_lineage": 0.0,
-        },
+        json=valid_ten_weights,
     )
     assert draft_resp.status_code == 200
     assert draft_resp.json()["replay_pending"] is True
@@ -833,3 +833,382 @@ def test_incremental_auto_refresh_on_ingest_preserves_verdicts_and_tenant_isolat
     ).json()
     assert rep_c_after["run_id"] == run_c_before
     assert all(m["target_proposal_id"] != prop_2_id for m in rep_c_after["matches"])
+
+    # (d) Auto-refresh did not emit spurious audit_events (only the explicit verdict event exists)
+    audit_actions = [
+        ev.action
+        for ev in db_session.execute(
+            select(AuditEvent).where(AuditEvent.workspace_id == ws_a.id)
+        )
+        .scalars()
+        .all()
+    ]
+    assert audit_actions == ["similarity.verdict_updated"]
+
+
+def test_ten_factor_missing_sections_null_renormalization_and_neo4j_proximity(
+    client, db_session: Session, monkeypatch
+) -> None:
+    """Missing DNA sections score as None (zero padding), renormalize, and Neo4j unlocks safely."""
+    from app.core.config import get_settings
+
+    h_admin, admin, ws = create_authenticated_headers(
+        db_session,
+        email="tenf-admin@example.edu",
+        full_name="TenFactor Admin",
+        workspace_slug="tenf-ws",
+        role=WorkspaceRole.TENANT_ADMIN,
+    )
+
+    def _seed_custom(filename: str, title: str, rqs: list[str], datasets: list[str]) -> Proposal:
+        dna = ProposalDNA(
+            title=title,
+            authors=[AuthorInfo(name=admin.full_name)],
+            supervisor="Ma'am Asima Afzal",
+            domain="NLP",
+            problem_statement="Disconnected proposal archives miss conceptual overlap.",
+            proposed_solution="Use pgvector embeddings and Proposal DNA extraction.",
+            research_questions=rqs,
+            objectives=["Automate novelty screening for FYP proposals."],
+            key_features=["Proposal DNA", "pgvector HNSW"],
+            tech_stack=["FastAPI", "PostgreSQL", "pgvector"],
+            datasets_or_inputs=datasets,
+            architecture_summary="FastAPI gateway with PostgreSQL pgvector.",
+            extraction_metadata=ExtractionMetadata(
+                extractor_provider="mock",
+                extractor_model="test-mock",
+                schema_version="1.0",
+            ),
+        )
+        prop = Proposal(
+            tenant_id=ws.slug,
+            uploaded_by=admin.id,
+            team_id=None,
+            original_filename=filename,
+            content_type="application/pdf",
+            file_size_bytes=1024,
+            sha256_hash=hashlib.sha256(f"{ws.slug}:{filename}:{title}".encode()).hexdigest(),
+            storage_key=f"tenants/{ws.slug}/proposals/test/{filename}",
+            status=ProposalStatus.DNA_EXTRACTED,
+            page_count=8,
+        )
+        db_session.add(prop)
+        db_session.flush()
+        db_session.add(
+            ProposalDNARecord(
+                proposal_id=prop.id,
+                tenant_id=ws.slug,
+                title=title,
+                domain="NLP",
+                dna_payload=dna.model_dump(mode="json"),
+                extractor_provider="mock",
+                extractor_model="test-mock",
+                schema_version="1.0",
+            )
+        )
+        db_session.flush()
+        EmbeddingService.embed_proposal(
+            db_session,
+            workspace_id=ws.id,
+            proposal_id=prop.id,
+            dna=dna,
+            settings=TEST_SETTINGS,
+        )
+        return prop
+
+    # Proposal 1 omits research_questions and datasets_or_inputs -> must be None, NEVER padded!
+    p1 = _seed_custom("p1.pdf", "Sparse Proposal One", rqs=[], datasets=[])
+    p2 = _seed_custom(
+        "p2.pdf",
+        "Complete Proposal Two",
+        rqs=["How accurate is semantic retrieval?"],
+        datasets=["University FYP corpus"],
+    )
+    db_session.commit()
+
+    # Verify zero dummy embeddings stored for empty sections of p1
+    p1_keys = {
+        row.section_key
+        for row in db_session.execute(
+            select(ProposalEmbedding).where(ProposalEmbedding.proposal_id == p1.id)
+        )
+        .scalars()
+        .all()
+    }
+    assert "research_questions" not in p1_keys
+    assert "datasets_or_inputs" not in p1_keys
+    assert "objectives" in p1_keys
+    assert "key_features" in p1_keys
+
+    rep = client.get(f"/api/v1/similarity/proposals/{p1.id}", headers=h_admin).json()
+    match = next(m for m in rep["matches"] if m["target_proposal_id"] == p2.id)
+    fs = match["factor_scores"]
+    assert fs["research_questions"] is None
+    assert fs["datasets_inputs"] is None
+    assert fs["graph_lineage"] is None
+    assert fs["semantic"] is not None
+    assert fs["objectives"] is not None
+    assert fs["key_features"] is not None
+
+    # Enable NEO4J_ENABLED=True -> graph_lineage unlocks in calibration and scores live proximity
+    enabled_settings = TEST_SETTINGS.model_copy(update={"NEO4J_ENABLED": True})
+    client.app.dependency_overrides[get_settings] = lambda: enabled_settings
+
+    cal_get = client.get("/api/v1/workspaces/current/calibration", headers=h_admin).json()
+    assert cal_get["graph_lineage_locked"] is False
+
+    neo_weights = {
+        "semantic": 0.20,
+        "problem_statement": 0.15,
+        "proposed_solution": 0.15,
+        "objectives": 0.10,
+        "research_questions": 0.05,
+        "key_features": 0.05,
+        "architecture": 0.10,
+        "tech_stack": 0.05,
+        "datasets_inputs": 0.05,
+        "graph_lineage": 0.10,
+    }
+    draft_ok = client.patch(
+        "/api/v1/workspaces/current/calibration/draft",
+        headers=h_admin,
+        json=neo_weights,
+    )
+    assert draft_ok.status_code == 200
+
+    # Mock healthy Neo4j returning direct 1.0 proximity for p2
+    monkeypatch.setattr(
+        "app.services.graph_service.GraphService.get_lineage_proximity_nonfatal",
+        staticmethod(lambda **kwargs: {p2.id: 1.0}),
+    )
+    apply_ok = client.post("/api/v1/workspaces/current/calibration/apply", headers=h_admin)
+    assert apply_ok.status_code == 200
+
+    rep_live = client.get(
+        f"/api/v1/similarity/proposals/{p1.id}?auto_compute=false", headers=h_admin
+    ).json()
+    match_live = next(m for m in rep_live["matches"] if m["target_proposal_id"] == p2.id)
+    assert match_live["factor_scores"]["graph_lineage"] == 1.0
+    assert match_live["graph_lineage_score"] == 1.0
+
+    # Mock Neo4j offline during re-run -> non-fatal None fallback, zero 500s
+    monkeypatch.setattr(
+        "app.services.graph_service.GraphService.get_lineage_proximity_nonfatal",
+        staticmethod(lambda **kwargs: None),
+    )
+    rerun_ok = client.post(
+        f"/api/v1/similarity/proposals/{p1.id}/run", headers=h_admin
+    )
+    assert rerun_ok.status_code == 200
+    match_off = next(
+        m for m in rerun_ok.json()["matches"] if m["target_proposal_id"] == p2.id
+    )
+    assert match_off["factor_scores"]["graph_lineage"] is None
+
+
+def test_paraphrased_cybersecurity_proposals_surface_nonzero_overlap_and_factors(
+    db_session: Session,
+) -> None:
+    """Paraphrased domain-overlapping proposals must not collapse to 100% novelty."""
+    from app.models.similarity import SimilarityMatch
+    from app.services.similarity_service import SimilarityService
+
+    _, admin, ws = create_authenticated_headers(
+        db_session,
+        email="cyber-admin@example.edu",
+        full_name="Cyber Admin",
+        workspace_slug="cyber-ws",
+        role=WorkspaceRole.TENANT_ADMIN,
+    )
+    ws.min_similarity_score_pct = 15
+    db_session.add(ws)
+    db_session.flush()
+
+    meta = ExtractionMetadata(
+        extractor_provider="mock",
+        extractor_model="test-mock",
+        schema_version="1.0",
+    )
+
+    cybershield_dna = ProposalDNA(
+        title=(
+            "CyberShield AI: An Agentic Artificial Intelligence-Based Intrusion Detection "
+            "and Response System for Autonomous Cyber Threat Analysis and Intelligent Defense"
+        ),
+        authors=[AuthorInfo(name="Student A")],
+        supervisor="Supervisor A",
+        domain="Artificial Intelligence / Cybersecurity / Network Security / Agentic AI",
+        problem_statement=(
+            "Existing intrusion detection tools can identify suspicious network activities "
+            "and generate alerts, but investigating, prioritizing, responding to, and "
+            "verifying security incidents requires manual intervention."
+        ),
+        proposed_solution=(
+            "An integrated cybersecurity system combining network monitoring (Zeek and Suricata), "
+            "ML-based intrusion classification, risk assessment, and an Agentic AI component "
+            "that selects authorized defensive actions and verifies outcomes via a web dashboard."
+        ),
+        research_questions=[],
+        objectives=[
+            "Collect network telemetry and security alerts using Zeek and Suricata.",
+            "Train Machine Learning models for classifying malicious network activities.",
+            "Implement an Agentic AI component for policy-compliant defensive response.",
+            "Verify post-response outcomes and visualize incidents on a web dashboard.",
+        ],
+        key_features=[
+            "Network Monitoring (Zeek and Suricata)",
+            "ML-based Intrusion Classification",
+            "Risk Assessment Module",
+            "Agentic AI Decision-Making",
+            "Controlled Response Engine",
+            "Response Verification",
+            "Web-based Dashboard",
+        ],
+        tech_stack=["Zeek", "Suricata", "Machine Learning", "PostgreSQL", "Docker"],
+        datasets_or_inputs=["CICIDS2017", "CSE-CIC-IDS2018", "UNSW-NB15"],
+        architecture_summary=(
+            "Centralized application where network logs and alerts are analyzed by an ML model, "
+            "assigned risk states, processed by an Agentic AI policy layer, executed by a "
+            "response engine, verified for outcome success, and visualized on a web dashboard."
+        ),
+        extraction_metadata=meta,
+    )
+
+    cybertwin_dna = ProposalDNA(
+        title=(
+            "AI CYBER-TWIN: An AI-Powered Hospital Cyber-Resilience Digital Twin for "
+            "Threat Detection, Attack-Path Analysis and Response Simulation"
+        ),
+        authors=[AuthorInfo(name="Student B")],
+        supervisor="Supervisor A",
+        domain="Artificial Intelligence / Cybersecurity / Healthcare / Digital Twin",
+        problem_statement=(
+            "Hospitals contain interconnected technical and clinical systems. Existing "
+            "cybersecurity controls (firewalls, IDS/IPS, SIEM) provide alerts, but security "
+            "teams lack context to assess impact, compare response options, and verify "
+            "residual risk reduction."
+        ),
+        proposed_solution=(
+            "An AI-powered Digital Twin modeling hospital assets as a graph with a closed "
+            "cyber-resilience loop using ML-based anomaly detection and a controlled agentic "
+            "AI layer for what-if defensive response simulation and policy-compliant verification."
+        ),
+        research_questions=[
+            "Can AI/ML analysis reliably identify abnormal behavior in hospital telemetry?",
+            "Can post-response verification confirm that defensive actions reduced modeled risk?",
+        ],
+        objectives=[
+            "Construct a synthetic virtual hospital Digital Twin state model.",
+            "Develop AI/ML capabilities for anomaly detection and contextual threat analysis.",
+            "Implement a controlled multi-agent workflow for incident response and verification.",
+            "Develop a React-based SOC/Digital Twin dashboard.",
+        ],
+        key_features=[
+            "Contextual threat detection",
+            "Attack-path analysis",
+            "Simulated clinical-impact assessment",
+            "What-if response simulation",
+            "Post-response verification",
+            "Agentic AI workflow",
+            "React-based SOC dashboard",
+        ],
+        tech_stack=["React", "Graph algorithms", "Machine Learning", "Agentic AI"],
+        datasets_or_inputs=[
+            "Synthetic hospital assets",
+            "Synthetic network/security events",
+            "Public cybersecurity datasets",
+        ],
+        architecture_summary=(
+            "Intelligence and simulation layer positioned above conventional security controls "
+            "ingesting security telemetry into a Digital Twin state model, attack-path engine, "
+            "risk analysis, and multi-agent workflow for policy enforcement and verification."
+        ),
+        extraction_metadata=meta,
+    )
+
+    def _persist(filename: str, dna: ProposalDNA) -> Proposal:
+        prop = Proposal(
+            tenant_id=ws.slug,
+            uploaded_by=admin.id,
+            team_id=None,
+            original_filename=filename,
+            content_type="application/pdf",
+            file_size_bytes=2048,
+            sha256_hash=hashlib.sha256(f"{ws.slug}:{filename}".encode()).hexdigest(),
+            storage_key=f"tenants/{ws.slug}/proposals/test/{filename}",
+            status=ProposalStatus.DNA_EXTRACTED,
+            page_count=12,
+        )
+        db_session.add(prop)
+        db_session.flush()
+        db_session.add(
+            ProposalDNARecord(
+                proposal_id=prop.id,
+                tenant_id=ws.slug,
+                title=dna.title[:512],
+                domain=dna.domain[:128],
+                dna_payload=dna.model_dump(mode="json"),
+                extractor_provider="mock",
+                extractor_model="test-mock",
+                schema_version="1.0",
+            )
+        )
+        db_session.flush()
+        EmbeddingService.embed_proposal(
+            db_session,
+            workspace_id=ws.id,
+            proposal_id=prop.id,
+            dna=dna,
+            settings=TEST_SETTINGS,
+        )
+        return prop
+
+    p_shield = _persist("CyberShield AI_FYP_Proposal 2.pdf", cybershield_dna)
+    p_twin = _persist("AI_CYBER-TWIN_Hospital_Cyber-Resilience_FYP_Proposal.pdf", cybertwin_dna)
+    db_session.commit()
+
+    # Verify zero-padding preservation: empty research_questions on CyberShield has no embedding
+    shield_emb_keys = {
+        row.section_key
+        for row in db_session.execute(
+            select(ProposalEmbedding).where(ProposalEmbedding.proposal_id == p_shield.id)
+        )
+        .scalars()
+        .all()
+    }
+    assert "research_questions" not in shield_emb_keys
+
+    run_shield = SimilarityService.run_similarity_for_proposal(
+        db_session, workspace=ws, proposal=p_shield, settings=TEST_SETTINGS
+    )
+    run_twin = SimilarityService.run_similarity_for_proposal(
+        db_session, workspace=ws, proposal=p_twin, settings=TEST_SETTINGS
+    )
+    db_session.commit()
+
+    for run, expected_target_id in ((run_shield, p_twin.id), (run_twin, p_shield.id)):
+        assert run.overall_novelty_score < 100.0
+        assert run.max_archive_overlap > 0.0
+        assert run.max_semantic_score > 0.0
+
+        matches = (
+            db_session.execute(
+                select(SimilarityMatch).where(SimilarityMatch.run_id == run.id)
+            )
+            .scalars()
+            .all()
+        )
+        pair_match = next(
+            (m for m in matches if m.target_proposal_id == expected_target_id), None
+        )
+        assert pair_match is not None
+        assert pair_match.factor_scores_json["semantic"] > 0.0
+        assert pair_match.factor_scores_json["problem_statement"] is not None
+        assert pair_match.factor_scores_json["proposed_solution"] is not None
+        assert pair_match.factor_scores_json["objectives"] is not None
+        assert pair_match.factor_scores_json["key_features"] is not None
+        assert pair_match.factor_scores_json["architecture"] is not None
+        assert pair_match.factor_scores_json["research_questions"] is None
+        assert "Machine Learning" in pair_match.shared_phrases_json.get("shared_tools", [])
+        assert isinstance(pair_match.shared_phrases_json.get("shared_concepts", []), list)
+        assert isinstance(pair_match.shared_phrases_json.get("shared_datasets", []), list)

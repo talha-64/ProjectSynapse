@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import re
 import threading
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
@@ -14,6 +16,8 @@ from app.models.audit import AuditEvent
 from app.models.auth import User, Workspace
 from app.models.proposal import Proposal, ProposalDNARecord
 from app.models.similarity import (
+    DEFAULT_TEN_FACTOR_WEIGHTS,
+    TEN_FACTOR_KEYS,
     CalibrationConfig,
     ProposalEmbedding,
     SimilarityMatch,
@@ -26,6 +30,7 @@ from app.schemas.similarity import (
     CalibrationApplyResponse,
     CalibrationConfigResponse,
     CalibrationWeights,
+    FactorScores,
     SimilarityAssessment,
     SimilarityMatchResponse,
     SimilarityReportResponse,
@@ -34,10 +39,13 @@ from app.schemas.similarity import (
 from app.services.embedding_service import EmbeddingService, cosine_similarity
 from app.services.graph_service import GraphService
 
+logger = logging.getLogger(__name__)
+
 _RUN_LOCKS_GUARD = threading.Lock()
 _PROPOSAL_RUN_LOCKS: dict[str, threading.RLock] = defaultdict(threading.RLock)
 
 _MAX_BATCH_REPLAY_PROPOSALS = 200
+_MAX_LAZY_BACKFILL_PROPOSALS = 50
 _WORD_RE = re.compile(r"[a-zA-Z0-9+#._-]{3,}")
 _PHRASE_STOPWORDS = frozenset(
     {
@@ -102,15 +110,74 @@ def _as_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _jaccard_similarity(items_a: list[str], items_b: list[str]) -> float:
+def _jaccard_similarity_or_none(
+    items_a: list[str], items_b: list[str]
+) -> float | None:
+    """Return normalized Jaccard overlap or None when either list is empty (zero padding)."""
     set_a = {item.strip().lower() for item in items_a if item and item.strip()}
     set_b = {item.strip().lower() for item in items_b if item and item.strip()}
     if not set_a or not set_b:
-        return 0.0
+        return None
     union = set_a | set_b
     if not union:
+        return None
+    return round(len(set_a & set_b) / len(union), 4)
+
+
+def _section_cosine_or_none(
+    vec_a: list[float] | None, vec_b: list[float] | None
+) -> float | None:
+    """Return cosine similarity only when both proposals have non-empty section embeddings."""
+    if not vec_a or not vec_b:
+        return None
+    return round(cosine_similarity(vec_a, vec_b), 4)
+
+
+def _compute_datasets_score(
+    source_items: list[str],
+    target_items: list[str],
+    source_vec: list[float] | None,
+    target_vec: list[float] | None,
+) -> float | None:
+    jaccard = _jaccard_similarity_or_none(source_items, target_items)
+    if jaccard is None:
+        return None
+    vec_sim = _section_cosine_or_none(source_vec, target_vec)
+    if vec_sim is None:
+        return jaccard
+    return round(0.5 * jaccard + 0.5 * vec_sim, 4)
+
+
+def _legacy_problem_scalar(
+    problem_statement: float | None, proposed_solution: float | None
+) -> float:
+    vals = [v for v in (problem_statement, proposed_solution) if v is not None]
+    if not vals:
         return 0.0
-    return len(set_a & set_b) / len(union)
+    return round(sum(vals) / len(vals), 4)
+
+
+def _extract_match_factor_scores(match: SimilarityMatch) -> FactorScores:
+    raw = match.factor_scores_json if isinstance(match.factor_scores_json, dict) else {}
+    if raw:
+        return FactorScores.model_validate(raw)
+    # Graceful fallback for legacy 5-factor rows without factor_scores_json
+    return FactorScores(
+        semantic=round(float(match.semantic_score), 4),
+        problem_statement=round(float(match.problem_score), 4),
+        proposed_solution=round(float(match.problem_score), 4),
+        objectives=None,
+        research_questions=None,
+        key_features=None,
+        architecture=round(float(match.architecture_score), 4),
+        tech_stack=round(float(match.tech_stack_score), 4),
+        datasets_inputs=None,
+        graph_lineage=(
+            round(float(match.graph_lineage_score), 4)
+            if float(match.graph_lineage_score) > 0.0
+            else None
+        ),
+    )
 
 
 def _truncate_excerpt(text: str, limit: int = 260) -> str:
@@ -156,45 +223,89 @@ def _extract_shared_phrases(
     return phrases
 
 
+def _intersect_normalized_items(
+    source_items: list[str], target_items: list[str], max_items: int = 8
+) -> list[str]:
+    """Return case-insensitive exact overlap preserving source display casing."""
+    target_norm = {item.strip().lower() for item in target_items if item and item.strip()}
+    seen: set[str] = set()
+    overlap: list[str] = []
+    for item in source_items:
+        clean = item.strip()
+        key = clean.lower()
+        if clean and key in target_norm and key not in seen:
+            seen.add(key)
+            overlap.append(clean)
+            if len(overlap) >= max_items:
+                break
+    return overlap
+
+
 def _build_snippets(source_dna: ProposalDNA, target_dna: ProposalDNA) -> dict[str, Any]:
     combined_source = f"{source_dna.problem_statement} {source_dna.proposed_solution}"
     combined_target = f"{target_dna.problem_statement} {target_dna.proposed_solution}"
-    shared = _extract_shared_phrases(combined_source, combined_target)
+    shared_phrases = _extract_shared_phrases(combined_source, combined_target)
+
+    shared_tools = _intersect_normalized_items(
+        source_dna.tech_stack, target_dna.tech_stack
+    )
+    shared_datasets = _intersect_normalized_items(
+        source_dna.datasets_or_inputs, target_dna.datasets_or_inputs
+    )
+
+    concept_source = " ".join(
+        [
+            source_dna.domain,
+            source_dna.title,
+            *source_dna.key_features,
+            *source_dna.objectives,
+        ]
+    )
+    concept_target = " ".join(
+        [
+            target_dna.domain,
+            target_dna.title,
+            *target_dna.key_features,
+            *target_dna.objectives,
+        ]
+    )
+    tool_terms = {t.lower() for t in shared_tools}
+    phrase_terms = {p.lower() for p in shared_phrases}
+    raw_concepts = _extract_shared_phrases(concept_source, concept_target, max_phrases=8)
+    shared_concepts = [
+        c for c in raw_concepts if c.lower() not in tool_terms and c.lower() not in phrase_terms
+    ][:6]
+
     return {
         "source_problem_excerpt": _truncate_excerpt(source_dna.problem_statement),
         "target_problem_excerpt": _truncate_excerpt(target_dna.problem_statement),
         "source_solution_excerpt": _truncate_excerpt(source_dna.proposed_solution),
         "target_solution_excerpt": _truncate_excerpt(target_dna.proposed_solution),
-        "shared_phrases": shared,
+        "shared_phrases": shared_phrases,
+        "shared_concepts": shared_concepts,
+        "shared_tools": shared_tools,
+        "shared_datasets": shared_datasets,
     }
 
 
 def _compute_composite(
-    *,
-    semantic: float,
-    problem: float,
-    architecture: float,
-    tech_stack: float,
-    graph_lineage: float,
+    factor_scores: dict[str, float | None],
     weights: CalibrationWeights,
 ) -> float:
-    denom = (
-        weights.semantic
-        + weights.problem
-        + weights.architecture
-        + weights.tech_stack
-        + weights.graph_lineage
-    )
-    if denom <= 1e-9:
+    """Weighted composite re-normalized strictly over non-null available factors."""
+    w_map = weights.model_dump()
+    weighted_sum = 0.0
+    weight_denom = 0.0
+    for key in TEN_FACTOR_KEYS:
+        score = factor_scores.get(key)
+        weight = float(w_map.get(key, 0.0))
+        if score is None or weight <= 0.0:
+            continue
+        weighted_sum += float(score) * weight
+        weight_denom += weight
+    if weight_denom <= 1e-9:
         return 0.0
-    raw = (
-        semantic * weights.semantic
-        + problem * weights.problem
-        + architecture * weights.architecture
-        + tech_stack * weights.tech_stack
-        + graph_lineage * weights.graph_lineage
-    ) / denom
-    return round(max(0.0, min(1.0, raw)), 4)
+    return round(max(0.0, min(1.0, weighted_sum / weight_denom)), 4)
 
 
 def _auto_assessment(composite_score: float) -> str:
@@ -228,6 +339,30 @@ class SimilarityService:
     """Multi-factor pgvector HNSW similarity computation and workspace calibration."""
 
     @staticmethod
+    def _sync_legacy_columns(
+        cfg: CalibrationConfig,
+        *,
+        active: CalibrationWeights | None = None,
+        draft: CalibrationWeights | None = None,
+    ) -> None:
+        if active is not None:
+            cfg.active_semantic_weight = round(active.semantic, 4)
+            cfg.active_problem_weight = round(
+                active.problem_statement + active.proposed_solution, 4
+            )
+            cfg.active_architecture_weight = round(active.architecture, 4)
+            cfg.active_tech_stack_weight = round(active.tech_stack, 4)
+            cfg.active_graph_lineage_weight = round(active.graph_lineage, 4)
+        if draft is not None:
+            cfg.draft_semantic_weight = round(draft.semantic, 4)
+            cfg.draft_problem_weight = round(
+                draft.problem_statement + draft.proposed_solution, 4
+            )
+            cfg.draft_architecture_weight = round(draft.architecture, 4)
+            cfg.draft_tech_stack_weight = round(draft.tech_stack, 4)
+            cfg.draft_graph_lineage_weight = round(draft.graph_lineage, 4)
+
+    @staticmethod
     def get_or_create_calibration(db: Session, workspace_id: str) -> CalibrationConfig:
         cfg = db.execute(
             select(CalibrationConfig).where(
@@ -235,18 +370,25 @@ class SimilarityService:
             )
         ).scalar_one_or_none()
         if cfg is None:
+            default_w = CalibrationWeights(**DEFAULT_TEN_FACTOR_WEIGHTS)
             cfg = CalibrationConfig(
                 workspace_id=workspace_id,
-                active_semantic_weight=0.40,
-                active_problem_weight=0.30,
-                active_architecture_weight=0.30,
-                active_tech_stack_weight=0.0,
-                active_graph_lineage_weight=0.0,
-                draft_semantic_weight=0.40,
-                draft_problem_weight=0.30,
-                draft_architecture_weight=0.30,
-                draft_tech_stack_weight=0.0,
-                draft_graph_lineage_weight=0.0,
+                active_semantic_weight=default_w.semantic,
+                active_problem_weight=round(
+                    default_w.problem_statement + default_w.proposed_solution, 4
+                ),
+                active_architecture_weight=default_w.architecture,
+                active_tech_stack_weight=default_w.tech_stack,
+                active_graph_lineage_weight=default_w.graph_lineage,
+                draft_semantic_weight=default_w.semantic,
+                draft_problem_weight=round(
+                    default_w.problem_statement + default_w.proposed_solution, 4
+                ),
+                draft_architecture_weight=default_w.architecture,
+                draft_tech_stack_weight=default_w.tech_stack,
+                draft_graph_lineage_weight=default_w.graph_lineage,
+                active_weights_json=dict(DEFAULT_TEN_FACTOR_WEIGHTS),
+                draft_weights_json=dict(DEFAULT_TEN_FACTOR_WEIGHTS),
                 version=1,
                 replay_pending=False,
             )
@@ -255,23 +397,53 @@ class SimilarityService:
         return cfg
 
     @staticmethod
-    def _active_weights(cfg: CalibrationConfig) -> CalibrationWeights:
+    def _weights_from_json_or_legacy(
+        raw: dict[str, float] | None,
+        *,
+        sem: float,
+        prob: float,
+        arch: float,
+        tech: float,
+        graph: float,
+    ) -> CalibrationWeights:
+        if isinstance(raw, dict) and raw:
+            merged = {k: round(float(raw.get(k, 0.0)), 4) for k in TEN_FACTOR_KEYS}
+            return CalibrationWeights.model_validate(merged)
+        half_p = round(float(prob) / 2.0, 4)
+        other_p = round(float(prob) - half_p, 4)
         return CalibrationWeights(
-            semantic=cfg.active_semantic_weight,
-            problem=cfg.active_problem_weight,
-            architecture=cfg.active_architecture_weight,
-            tech_stack=cfg.active_tech_stack_weight,
-            graph_lineage=cfg.active_graph_lineage_weight,
+            semantic=round(float(sem), 4),
+            problem_statement=half_p,
+            proposed_solution=other_p,
+            objectives=0.0,
+            research_questions=0.0,
+            key_features=0.0,
+            architecture=round(float(arch), 4),
+            tech_stack=round(float(tech), 4),
+            datasets_inputs=0.0,
+            graph_lineage=round(float(graph), 4),
+        )
+
+    @staticmethod
+    def _active_weights(cfg: CalibrationConfig) -> CalibrationWeights:
+        return SimilarityService._weights_from_json_or_legacy(
+            cfg.active_weights_json,
+            sem=cfg.active_semantic_weight,
+            prob=cfg.active_problem_weight,
+            arch=cfg.active_architecture_weight,
+            tech=cfg.active_tech_stack_weight,
+            graph=cfg.active_graph_lineage_weight,
         )
 
     @staticmethod
     def _draft_weights(cfg: CalibrationConfig) -> CalibrationWeights:
-        return CalibrationWeights(
-            semantic=cfg.draft_semantic_weight,
-            problem=cfg.draft_problem_weight,
-            architecture=cfg.draft_architecture_weight,
-            tech_stack=cfg.draft_tech_stack_weight,
-            graph_lineage=cfg.draft_graph_lineage_weight,
+        return SimilarityService._weights_from_json_or_legacy(
+            cfg.draft_weights_json,
+            sem=cfg.draft_semantic_weight,
+            prob=cfg.draft_problem_weight,
+            arch=cfg.draft_architecture_weight,
+            tech=cfg.draft_tech_stack_weight,
+            graph=cfg.draft_graph_lineage_weight,
         )
 
     @staticmethod
@@ -323,34 +495,36 @@ class SimilarityService:
         )
         draft_flagged = 0
         for m in matches:
-            recomputed = _compute_composite(
-                semantic=m.semantic_score,
-                problem=m.problem_score,
-                architecture=m.architecture_score,
-                tech_stack=m.tech_stack_score,
-                graph_lineage=m.graph_lineage_score,
-                weights=draft_weights,
-            )
+            fscores = _extract_match_factor_scores(m).model_dump()
+            recomputed = _compute_composite(fscores, draft_weights)
             if recomputed >= 0.45 or m.assessment == SimilarityAssessment.DUPLICATE_OVERLAP.value:
                 draft_flagged += 1
         return current_flagged, draft_flagged
 
     @staticmethod
     def serialize_calibration(
-        db: Session, cfg: CalibrationConfig
+        db: Session,
+        cfg: CalibrationConfig,
+        *,
+        settings: Settings | None = None,
     ) -> CalibrationConfigResponse:
         draft_w = SimilarityService._draft_weights(cfg)
         current_flagged, draft_flagged = SimilarityService._estimate_flagged_counts(
             db, cfg.workspace_id, draft_w
         )
+        neo4j_enabled = bool(settings.NEO4J_ENABLED) if settings is not None else False
         return CalibrationConfigResponse(
             workspace_id=cfg.workspace_id,
             active_weights=SimilarityService._active_weights(cfg),
             draft_weights=draft_w,
             version=cfg.version,
             replay_pending=cfg.replay_pending,
-            graph_lineage_locked=True,
-            graph_lineage_note="Pending Neo4j (Slice 3)",
+            graph_lineage_locked=not neo4j_enabled,
+            graph_lineage_note=(
+                "Live Neo4j :EVOLVED_FROM proximity (non-fatal fallback if offline)"
+                if neo4j_enabled
+                else "Neo4j disabled (NEO4J_ENABLED=false)"
+            ),
             flagged_count_current=current_flagged,
             flagged_count_draft_estimate=draft_flagged,
             updated_at=cfg.updated_at,
@@ -499,6 +673,25 @@ class SimilarityService:
             candidate_dnas: dict[str, ProposalDNA] = {}
 
             if candidate_ids:
+                if ensure_embeddings:
+                    EmbeddingService.ensure_ten_factor_embeddings(
+                        db,
+                        workspace_id=workspace.id,
+                        proposal_ids=[proposal.id, *candidate_ids],
+                        settings=settings,
+                        max_backfill=_MAX_LAZY_BACKFILL_PROPOSALS,
+                    )
+                    source_embs = {
+                        row.section_key: list(row.embedding)
+                        for row in db.execute(
+                            select(ProposalEmbedding).where(
+                                ProposalEmbedding.proposal_id == proposal.id
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    }
+
                 # Batch load all candidate section embeddings in 1 query
                 emb_rows = (
                     db.execute(
@@ -530,52 +723,102 @@ class SimilarityService:
                         rec.dna_payload
                     )
 
+            # Single non-fatal Neo4j proximity query for all candidates
+            lineage_proximity_map = GraphService.get_lineage_proximity_nonfatal(
+                workspace_id=workspace.id,
+                source_proposal_id=proposal.id,
+                candidate_ids=candidate_ids,
+                settings=settings,
+            )
+
             prior_verdicts = SimilarityService._load_existing_manual_verdicts(
                 db, workspace.id, proposal.id
             )
             min_threshold = workspace.min_similarity_score_pct / 100.0
 
             computed_matches: list[dict[str, Any]] = []
+            max_composite_all = 0.0
+            max_semantic_all = 0.0
+            max_arch_stack_all = 0.0
             for target_id, semantic_score in candidates:
                 target_dna = candidate_dnas.get(target_id)
                 if target_dna is None:
                     continue
                 t_vecs = candidate_section_embs.get(target_id, {})
 
-                prob_sim = cosine_similarity(
-                    source_embs.get("problem_statement", []),
-                    t_vecs.get("problem_statement", []),
+                sem_val = round(float(semantic_score), 4)
+                prob_val = _section_cosine_or_none(
+                    source_embs.get("problem_statement"),
+                    t_vecs.get("problem_statement"),
                 )
-                sol_sim = cosine_similarity(
-                    source_embs.get("proposed_solution", []),
-                    t_vecs.get("proposed_solution", []),
+                sol_val = _section_cosine_or_none(
+                    source_embs.get("proposed_solution"),
+                    t_vecs.get("proposed_solution"),
                 )
-                problem_score = round((prob_sim + sol_sim) / 2.0, 4)
+                obj_val = _section_cosine_or_none(
+                    source_embs.get("objectives"),
+                    t_vecs.get("objectives"),
+                )
+                rq_val = _section_cosine_or_none(
+                    source_embs.get("research_questions"),
+                    t_vecs.get("research_questions"),
+                )
+                feat_val = _section_cosine_or_none(
+                    source_embs.get("key_features"),
+                    t_vecs.get("key_features"),
+                )
+                arch_val = _section_cosine_or_none(
+                    source_embs.get("architecture_summary"),
+                    t_vecs.get("architecture_summary"),
+                )
+                tech_val = _jaccard_similarity_or_none(
+                    source_dna.tech_stack, target_dna.tech_stack
+                )
+                ds_val = _compute_datasets_score(
+                    source_dna.datasets_or_inputs,
+                    target_dna.datasets_or_inputs,
+                    source_embs.get("datasets_or_inputs"),
+                    t_vecs.get("datasets_or_inputs"),
+                )
+                graph_val = (
+                    round(float(lineage_proximity_map.get(target_id, 0.0)), 4)
+                    if lineage_proximity_map is not None
+                    else None
+                )
 
-                arch_score = round(
-                    cosine_similarity(
-                        source_embs.get("architecture_summary", []),
-                        t_vecs.get("architecture_summary", []),
-                    ),
-                    4,
-                )
-                tech_score = round(
-                    _jaccard_similarity(source_dna.tech_stack, target_dna.tech_stack),
-                    4,
-                )
-                graph_score = 0.0  # Pending Neo4j (Slice 3)
+                factor_scores_map: dict[str, float | None] = {
+                    "semantic": sem_val,
+                    "problem_statement": prob_val,
+                    "proposed_solution": sol_val,
+                    "objectives": obj_val,
+                    "research_questions": rq_val,
+                    "key_features": feat_val,
+                    "architecture": arch_val,
+                    "tech_stack": tech_val,
+                    "datasets_inputs": ds_val,
+                    "graph_lineage": graph_val,
+                }
 
-                composite = _compute_composite(
-                    semantic=semantic_score,
-                    problem=problem_score,
-                    architecture=arch_score,
-                    tech_stack=tech_score,
-                    graph_lineage=graph_score,
-                    weights=weights,
-                )
+                composite = _compute_composite(factor_scores_map, weights)
+
+                # Track run-level KPIs across ALL scored candidates before threshold filtering
+                # so sub-threshold overlap never collapses to 100.0% novelty / 0.00 semantic score.
+                arch_scalar = arch_val if arch_val is not None else 0.0
+                tech_scalar = tech_val if tech_val is not None else 0.0
+                if composite > max_composite_all:
+                    max_composite_all = composite
+                if sem_val > max_semantic_all:
+                    max_semantic_all = sem_val
+                arch_stack_scalar = max(arch_scalar, tech_scalar)
+                if arch_stack_scalar > max_arch_stack_all:
+                    max_arch_stack_all = arch_stack_scalar
 
                 manual = prior_verdicts.get(target_id)
-                if composite < min_threshold and manual is None:
+                if (
+                    composite < min_threshold
+                    and sem_val < min_threshold
+                    and manual is None
+                ):
                     continue
 
                 if manual is not None:
@@ -590,11 +833,12 @@ class SimilarityService:
                     {
                         "target_proposal_id": target_id,
                         "composite_score": composite,
-                        "semantic_score": round(semantic_score, 4),
-                        "problem_score": problem_score,
-                        "architecture_score": arch_score,
-                        "tech_stack_score": tech_score,
-                        "graph_lineage_score": graph_score,
+                        "semantic_score": sem_val,
+                        "problem_score": _legacy_problem_scalar(prob_val, sol_val),
+                        "architecture_score": arch_val if arch_val is not None else 0.0,
+                        "tech_stack_score": tech_val if tech_val is not None else 0.0,
+                        "graph_lineage_score": graph_val if graph_val is not None else 0.0,
+                        "factor_scores_json": factor_scores_map,
                         "shared_phrases_json": _build_snippets(source_dna, target_dna),
                         "assessment": assessment,
                         "verdict_note": note,
@@ -605,28 +849,16 @@ class SimilarityService:
 
             computed_matches.sort(key=lambda m: -m["composite_score"])
 
-            max_composite = (
-                computed_matches[0]["composite_score"] if computed_matches else 0.0
-            )
-            max_semantic = max(
-                (m["semantic_score"] for m in computed_matches), default=0.0
-            )
-            max_arch_stack = max(
-                (
-                    max(m["architecture_score"], m["tech_stack_score"])
-                    for m in computed_matches
-                ),
-                default=0.0,
-            )
-
             run = SimilarityRun(
                 workspace_id=workspace.id,
                 source_proposal_id=proposal.id,
                 calibration_version=cfg.version,
-                overall_novelty_score=round(max(0.0, (1.0 - max_composite) * 100.0), 1),
-                max_archive_overlap=round(max_composite * 100.0, 1),
-                max_semantic_score=round(max_semantic, 2),
-                max_arch_stack_overlap=round(max_arch_stack * 100.0, 1),
+                overall_novelty_score=round(
+                    max(0.0, (1.0 - max_composite_all) * 100.0), 1
+                ),
+                max_archive_overlap=round(max_composite_all * 100.0, 1),
+                max_semantic_score=round(max_semantic_all, 2),
+                max_arch_stack_overlap=round(max_arch_stack_all * 100.0, 1),
                 candidate_count=len(candidates),
                 is_stale=False,
             )
@@ -764,6 +996,7 @@ class SimilarityService:
         # Hydrate uploader/team/supervisor attribution for shared visibility
         uploader_name: str | None = None
         team_name: str | None = None
+        team_group_label: str | None = None
         supervisor_name: str | None = None
         team_obj = (
             db.execute(select(Team).where(Team.id == proposal.team_id)).scalar_one_or_none()
@@ -772,6 +1005,7 @@ class SimilarityService:
         )
         if team_obj is not None:
             team_name = team_obj.team_name
+            team_group_label = f"Group {team_obj.group_number}"
         sup_uid = team_obj.supervisor_user_id if team_obj else None
         lookup_user_ids = {uid for uid in (proposal.uploaded_by, sup_uid) if uid}
         if lookup_user_ids:
@@ -824,6 +1058,7 @@ class SimilarityService:
                 uploaded_by_name=uploader_name,
                 team_id=proposal.team_id,
                 team_name=team_name,
+                team_group_label=team_group_label,
                 supervisor_name=supervisor_name,
                 status="pending",
                 min_similarity_score_pct=workspace.min_similarity_score_pct,
@@ -874,6 +1109,7 @@ class SimilarityService:
         uploaded_by_name: str | None = None,
         team_id: str | None = None,
         team_name: str | None = None,
+        team_group_label: str | None = None,
         supervisor_name: str | None = None,
         source_created_at: datetime | None = None,
         run_count: int = 1,
@@ -947,6 +1183,7 @@ class SimilarityService:
                     architecture_score=m.architecture_score,
                     tech_stack_score=m.tech_stack_score,
                     graph_lineage_score=m.graph_lineage_score,
+                    factor_scores=_extract_match_factor_scores(m),
                     assessment=SimilarityAssessment(m.assessment),
                     verdict_note=m.verdict_note,
                     decided_by_user_id=m.decided_by_user_id,
@@ -976,6 +1213,7 @@ class SimilarityService:
             uploaded_by_name=uploaded_by_name,
             team_id=team_id,
             team_name=team_name,
+            team_group_label=team_group_label,
             supervisor_name=supervisor_name,
             status="completed",
             run_id=run.id,
@@ -1077,6 +1315,7 @@ class SimilarityService:
             architecture_score=match.architecture_score,
             tech_stack_score=match.tech_stack_score,
             graph_lineage_score=match.graph_lineage_score,
+            factor_scores=_extract_match_factor_scores(match),
             assessment=SimilarityAssessment(match.assessment),
             verdict_note=match.verdict_note,
             decided_by_user_id=match.decided_by_user_id,
@@ -1093,13 +1332,21 @@ class SimilarityService:
         workspace: Workspace,
         actor: User,
         weights: CalibrationWeights,
+        settings: Settings | None = None,
     ) -> CalibrationConfigResponse:
+        neo4j_enabled = bool(settings.NEO4J_ENABLED) if settings is not None else False
+        if not neo4j_enabled and weights.graph_lineage > 0.0:
+            raise ValueError(
+                "graph_lineage weight is locked at 0% while Neo4j is disabled "
+                "(NEO4J_ENABLED=false)."
+            )
+
         cfg = SimilarityService.get_or_create_calibration(db, workspace.id)
-        cfg.draft_semantic_weight = round(weights.semantic, 4)
-        cfg.draft_problem_weight = round(weights.problem, 4)
-        cfg.draft_architecture_weight = round(weights.architecture, 4)
-        cfg.draft_tech_stack_weight = round(weights.tech_stack, 4)
-        cfg.draft_graph_lineage_weight = 0.0
+        normalized_dict = {
+            k: round(float(v), 4) for k, v in weights.model_dump().items()
+        }
+        cfg.draft_weights_json = normalized_dict
+        SimilarityService._sync_legacy_columns(cfg, draft=weights)
         cfg.replay_pending = True
         cfg.updated_by_user_id = actor.id
         cfg.updated_at = _utcnow()
@@ -1112,14 +1359,14 @@ class SimilarityService:
                 target_type="calibration_config",
                 target_id=cfg.id,
                 metadata_json={
-                    "draft_weights": weights.model_dump(),
+                    "draft_weights": normalized_dict,
                     "version": cfg.version,
                 },
             )
         )
         db.commit()
         db.refresh(cfg)
-        return SimilarityService.serialize_calibration(db, cfg)
+        return SimilarityService.serialize_calibration(db, cfg, settings=settings)
 
     @staticmethod
     def apply_calibration_and_replay(
@@ -1129,12 +1376,17 @@ class SimilarityService:
         actor: User,
         settings: Settings,
     ) -> CalibrationApplyResponse:
+        t0 = time.perf_counter()
         cfg = SimilarityService.get_or_create_calibration(db, workspace.id)
-        cfg.active_semantic_weight = cfg.draft_semantic_weight
-        cfg.active_problem_weight = cfg.draft_problem_weight
-        cfg.active_architecture_weight = cfg.draft_architecture_weight
-        cfg.active_tech_stack_weight = cfg.draft_tech_stack_weight
-        cfg.active_graph_lineage_weight = 0.0
+        draft_w = SimilarityService._draft_weights(cfg)
+        if not settings.NEO4J_ENABLED and draft_w.graph_lineage > 0.0:
+            raise ValueError(
+                "graph_lineage weight is locked at 0% while Neo4j is disabled "
+                "(NEO4J_ENABLED=false)."
+            )
+        active_dict = {k: round(float(v), 4) for k, v in draft_w.model_dump().items()}
+        cfg.active_weights_json = active_dict
+        SimilarityService._sync_legacy_columns(cfg, active=draft_w)
         cfg.version += 1
         cfg.replay_pending = False
         cfg.updated_by_user_id = actor.id
@@ -1170,6 +1422,15 @@ class SimilarityService:
             else []
         )
 
+        # Bounded lazy 10-factor section backfill (skips proposals already up to date)
+        backfilled = EmbeddingService.ensure_ten_factor_embeddings(
+            db,
+            workspace_id=workspace.id,
+            proposal_ids=[p.id for p in proposals],
+            settings=settings,
+            max_backfill=_MAX_LAZY_BACKFILL_PROPOSALS,
+        )
+
         replayed = 0
         for prop in proposals:
             SimilarityService.run_similarity_for_proposal(
@@ -1181,6 +1442,17 @@ class SimilarityService:
             )
             replayed += 1
 
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info(
+            "Applied 10-factor calibration v%d for workspace %s: replayed=%d, "
+            "backfilled=%d in %.1f ms.",
+            cfg.version,
+            workspace.id,
+            replayed,
+            backfilled,
+            elapsed_ms,
+        )
+
         db.add(
             AuditEvent(
                 workspace_id=workspace.id,
@@ -1189,9 +1461,10 @@ class SimilarityService:
                 target_type="calibration_config",
                 target_id=cfg.id,
                 metadata_json={
-                    "active_weights": SimilarityService._active_weights(cfg).model_dump(),
+                    "active_weights": active_dict,
                     "version": cfg.version,
                     "replayed_proposals": replayed,
+                    "backfilled_proposals": backfilled,
                 },
             )
         )
@@ -1199,6 +1472,6 @@ class SimilarityService:
         db.refresh(cfg)
 
         return CalibrationApplyResponse(
-            config=SimilarityService.serialize_calibration(db, cfg),
+            config=SimilarityService.serialize_calibration(db, cfg, settings=settings),
             replayed_proposals=replayed,
         )

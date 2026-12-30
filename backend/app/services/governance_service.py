@@ -9,9 +9,17 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import Settings
 from app.core.security import generate_temporary_password, hash_password
 from app.models.audit import AuditEvent
-from app.models.auth import User, Workspace, WorkspaceMembership, WorkspaceRole
+from app.models.auth import (
+    CohortIdSeries,
+    User,
+    Workspace,
+    WorkspaceMembership,
+    WorkspaceRole,
+)
 from app.models.team import Team, TeamInviteStatus
 from app.schemas.governance import (
+    CohortIdSeriesResponse,
+    CohortIdSeriesUpsertRequest,
     GovernanceOverviewResponse,
     GovernanceStudentItem,
     GovernanceSupervisorOption,
@@ -291,6 +299,8 @@ class GovernanceService:
                 id=t.id,
                 team_name=t.team_name,
                 cohort=t.cohort,
+                group_number=t.group_number,
+                group_label=f"Group {t.group_number}",
                 lead_name=leads_by_id.get(t.lead_user_id),
                 status=t.status,
                 member_count=sum(
@@ -337,6 +347,8 @@ class GovernanceService:
                     registration_id=m.registration_id,
                     team_id=t_obj.id if t_obj else None,
                     team_name=t_obj.team_name if t_obj else None,
+                    team_group_number=t_obj.group_number if t_obj else None,
+                    team_group_label=f"Group {t_obj.group_number}" if t_obj else None,
                     team_status=t_obj.status if t_obj else None,
                     role_in_team=role_in_team,
                     supervisor_user_id=sup_uid,
@@ -344,10 +356,22 @@ class GovernanceService:
                 )
             )
 
+        active_series = db.execute(
+            select(CohortIdSeries).where(
+                CohortIdSeries.workspace_id == workspace.id,
+                CohortIdSeries.cohort == workspace.active_fyp_tenure,
+            )
+        ).scalar_one_or_none()
+
         return GovernanceOverviewResponse(
             can_edit=can_edit,
+            can_manage_ids=(active_role == WorkspaceRole.FACULTY_EVALUATOR),
             active_role=active_role,
             is_convener=is_convener,
+            active_fyp_tenure=workspace.active_fyp_tenure,
+            active_id_series=(
+                cls._serialize_id_series(active_series) if active_series else None
+            ),
             teams=team_items,
             supervisors=supervisor_options,
             students=student_items,
@@ -422,6 +446,8 @@ class GovernanceService:
             id=team.id,
             team_name=team.team_name,
             cohort=team.cohort,
+            group_number=team.group_number,
+            group_label=f"Group {team.group_number}",
             lead_name=lead_user.full_name if lead_user else None,
             status=team.status,
             member_count=sum(
@@ -487,10 +513,10 @@ class GovernanceService:
             AuditEvent(
                 workspace_id=workspace.id,
                 actor_user_id=actor.id,
-                action="registration_id_updated",
+                action="id_assigned",
                 target_type="user",
                 target_id=student_user_id,
-                metadata_json={"registration_id": cleaned},
+                metadata_json={"registration_id": cleaned, "source": "manual"},
             )
         )
         try:
@@ -521,6 +547,232 @@ class GovernanceService:
             registration_id=membership.registration_id,
             team_id=active_team.id if active_team else None,
             team_name=active_team.team_name if active_team else None,
+            team_group_number=active_team.group_number if active_team else None,
+            team_group_label=f"Group {active_team.group_number}" if active_team else None,
+            team_status=active_team.status if active_team else None,
+            role_in_team=member_row.role_in_team.value if member_row else None,
+            supervisor_user_id=active_team.supervisor_user_id if active_team else None,
+            supervisor_name=sup_name,
+        )
+
+    @staticmethod
+    def format_cohort_id(prefix: str, sequence: int, zero_pad_width: int) -> str:
+        num_str = str(sequence).zfill(zero_pad_width) if zero_pad_width > 0 else str(sequence)
+        return f"{prefix}{num_str}"
+
+    @classmethod
+    def _serialize_id_series(cls, series: CohortIdSeries) -> CohortIdSeriesResponse:
+        return CohortIdSeriesResponse(
+            id=series.id,
+            workspace_id=series.workspace_id,
+            cohort=series.cohort,
+            prefix=series.prefix,
+            next_sequence=series.next_sequence,
+            zero_pad_width=series.zero_pad_width,
+            auto_assign_enabled=series.auto_assign_enabled,
+            next_preview=cls.format_cohort_id(
+                series.prefix, series.next_sequence, series.zero_pad_width
+            ),
+            updated_at=series.updated_at,
+        )
+
+    @classmethod
+    def list_id_series(
+        cls, db: Session, workspace_id: str
+    ) -> list[CohortIdSeriesResponse]:
+        rows = (
+            db.execute(
+                select(CohortIdSeries)
+                .where(CohortIdSeries.workspace_id == workspace_id)
+                .order_by(CohortIdSeries.updated_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        return [cls._serialize_id_series(row) for row in rows]
+
+    @classmethod
+    def upsert_id_series(
+        cls,
+        db: Session,
+        *,
+        workspace: Workspace,
+        actor: User,
+        payload: CohortIdSeriesUpsertRequest,
+    ) -> CohortIdSeriesResponse:
+        cohort = (payload.cohort or workspace.active_fyp_tenure or "Fall 2026").strip()
+        series = db.execute(
+            select(CohortIdSeries).where(
+                CohortIdSeries.workspace_id == workspace.id,
+                CohortIdSeries.cohort == cohort,
+            )
+        ).scalar_one_or_none()
+        if series is None:
+            series = CohortIdSeries(
+                workspace_id=workspace.id,
+                cohort=cohort,
+                prefix=payload.prefix,
+                next_sequence=payload.next_sequence,
+                zero_pad_width=payload.zero_pad_width,
+                auto_assign_enabled=payload.auto_assign_enabled,
+                updated_by_user_id=actor.id,
+            )
+        else:
+            series.prefix = payload.prefix
+            series.next_sequence = payload.next_sequence
+            series.zero_pad_width = payload.zero_pad_width
+            series.auto_assign_enabled = payload.auto_assign_enabled
+            series.updated_by_user_id = actor.id
+        db.add(series)
+        db.flush()
+        db.add(
+            AuditEvent(
+                workspace_id=workspace.id,
+                actor_user_id=actor.id,
+                action="id_series_updated",
+                target_type="cohort_id_series",
+                target_id=series.id,
+                metadata_json={
+                    "cohort": series.cohort,
+                    "prefix": series.prefix,
+                    "next_sequence": series.next_sequence,
+                    "zero_pad_width": series.zero_pad_width,
+                    "auto_assign_enabled": series.auto_assign_enabled,
+                },
+            )
+        )
+        db.commit()
+        db.refresh(series)
+        return cls._serialize_id_series(series)
+
+    @classmethod
+    def allocate_next_cohort_id(
+        cls,
+        db: Session,
+        *,
+        workspace: Workspace,
+        cohort: str | None = None,
+        require_auto_assign: bool = False,
+    ) -> str | None:
+        """Atomically allocate the next unused ID from a workspace cohort series.
+
+        Uses `SELECT ... FOR UPDATE` on PostgreSQL and skips any IDs already taken
+        by manual overrides or pre-existing memberships so collisions never occur.
+        Does NOT commit (caller owns transaction boundary).
+        """
+        target_cohort = (cohort or workspace.active_fyp_tenure or "Fall 2026").strip()
+        stmt = select(CohortIdSeries).where(
+            CohortIdSeries.workspace_id == workspace.id,
+            CohortIdSeries.cohort == target_cohort,
+        )
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update()
+
+        series = db.execute(stmt).scalar_one_or_none()
+        if series is None:
+            return None
+        if require_auto_assign and not series.auto_assign_enabled:
+            return None
+
+        seq = max(1, int(series.next_sequence))
+        for _ in range(1000):
+            candidate = cls.format_cohort_id(series.prefix, seq, series.zero_pad_width)
+            taken = db.execute(
+                select(WorkspaceMembership.id).where(
+                    WorkspaceMembership.workspace_id == workspace.id,
+                    WorkspaceMembership.registration_id == candidate,
+                )
+            ).scalar_one_or_none()
+            if taken is None:
+                series.next_sequence = seq + 1
+                db.add(series)
+                db.flush()
+                return candidate
+            seq += 1
+
+        raise GovernanceError(
+            "Unable to allocate a unique Registration ID from the configured series.",
+            status_code=409,
+        )
+
+    @classmethod
+    def auto_assign_student_registration_id(
+        cls,
+        db: Session,
+        *,
+        workspace: Workspace,
+        actor: User,
+        student_user_id: str,
+    ) -> GovernanceStudentItem:
+        membership = (
+            db.execute(
+                select(WorkspaceMembership)
+                .options(joinedload(WorkspaceMembership.user))
+                .where(
+                    WorkspaceMembership.workspace_id == workspace.id,
+                    WorkspaceMembership.user_id == student_user_id,
+                    WorkspaceMembership.role == WorkspaceRole.STUDENT_SUBMITTER,
+                )
+            )
+            .scalar_one_or_none()
+        )
+        if membership is None or membership.user is None:
+            raise GovernanceError(
+                "Student Submitter not found in this workspace.", status_code=404
+            )
+        allocated = cls.allocate_next_cohort_id(
+            db,
+            workspace=workspace,
+            cohort=workspace.active_fyp_tenure,
+            require_auto_assign=False,
+        )
+        if allocated is None:
+            raise GovernanceError(
+                f"No Cohort ID series configured for tenure '{workspace.active_fyp_tenure}'.",
+                status_code=400,
+            )
+        membership.registration_id = allocated
+        membership.user.registration_id = allocated
+        db.add(membership)
+        db.add(membership.user)
+        db.add(
+            AuditEvent(
+                workspace_id=workspace.id,
+                actor_user_id=actor.id,
+                action="id_assigned",
+                target_type="user",
+                target_id=student_user_id,
+                metadata_json={
+                    "registration_id": allocated,
+                    "cohort": workspace.active_fyp_tenure,
+                    "source": "auto_assign",
+                },
+            )
+        )
+        db.commit()
+        db.refresh(membership)
+
+        active_team = TeamService.get_user_active_team(db, workspace.id, student_user_id)
+        sup_name = None
+        if active_team and active_team.supervisor_user_id:
+            sup_user = db.execute(
+                select(User).where(User.id == active_team.supervisor_user_id)
+            ).scalar_one_or_none()
+            sup_name = sup_user.full_name if sup_user else None
+        member_row = (
+            next((m for m in active_team.members if m.user_id == student_user_id), None)
+            if active_team
+            else None
+        )
+        return GovernanceStudentItem(
+            user_id=membership.user.id,
+            full_name=membership.user.full_name,
+            email=membership.user.email,
+            registration_id=membership.registration_id,
+            team_id=active_team.id if active_team else None,
+            team_name=active_team.team_name if active_team else None,
+            team_group_number=active_team.group_number if active_team else None,
+            team_group_label=f"Group {active_team.group_number}" if active_team else None,
             team_status=active_team.status if active_team else None,
             role_in_team=member_row.role_in_team.value if member_row else None,
             supervisor_user_id=active_team.supervisor_user_id if active_team else None,
